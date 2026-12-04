@@ -81,7 +81,7 @@ control-plane)
     if [[ -z $WORKER_IPS ]]; then
         # Use the skill's reviewed installer with the verified bundle's helper and image.
         installer=$ROOT/runtime/install-nvke-docker-gpu.sh
-        export VXNIP_PROVIDER_ROOT=$provider
+        export VXNIP_TOOLING_ROOT=$provider
         # Reserve the overlay allowance against the common 1280-byte tailnet MTU.
         min_mtu=$(python3 "$provider/scripts/vxnip-network.py" --peer 1.1.1.1 --mtu-only)
         (( min_mtu <= 1180 )) || min_mtu=1180

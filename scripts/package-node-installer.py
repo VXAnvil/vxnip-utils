@@ -21,9 +21,9 @@ FILES = [
 
 
 def require_provider_files():
-    # Only a source checkout has fetch-provider.sh; bundles on hosts do not.
+    # Only a git checkout carries the fetch stamp; bundles and copied trees do not.
     script = ROOT / "scripts/fetch-provider.sh"
-    if script.is_file() and subprocess.run(["bash", str(script), "--check"]).returncode:
+    if script.is_file() and (ROOT / ".git").exists() and subprocess.run(["bash", str(script), "--check"]).returncode:
         raise SystemExit(1)
 
 

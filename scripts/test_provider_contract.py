@@ -89,6 +89,16 @@ class ProviderContractTests(unittest.TestCase):
             "internal/agent/server.go", "internal/agent/installer.go",
             "scripts/vxnip-kubeadm", "internal/discovery/probe.py").items()}
 
+    def test_fetched_directory_lists_match_the_provider(self):
+        # Consumers use config/crd, config/rbac and deploy/vxnip as whole directories.
+        dirs = ("config/crd", "config/rbac", "deploy/vxnip")
+        listed = {line.strip() for line in (ROOT / "config/provider-files.txt").read_text().splitlines()
+                  if line.strip().startswith(tuple(d + "/" for d in dirs))}
+        tree = subprocess.run(["git", "-C", str(provider_root()), "ls-tree", "-r", "--name-only", PIN, *dirs],
+                              capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(listed, {path for path in tree if path.endswith((".yaml", ".yml", ".json"))},
+                         "config/provider-files.txt must list every provider file in " + ", ".join(dirs))
+
     def test_sudoers_allows_the_exact_bootstrap_command(self):
         command = re.search(r'SSHCommand\(ctx, target, "sudo -n ([^"]+)"\)',
                             self.go["internal/bootstrap/ssh.go"]).group(1)

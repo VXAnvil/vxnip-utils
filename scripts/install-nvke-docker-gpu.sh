@@ -7,7 +7,7 @@ phase=$1
 layout=$(realpath "$2")
 state=$(realpath -m "$3")
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-repo=${VXNIP_PROVIDER_ROOT:-$(cd "$script_dir/.." && pwd)}
+repo=${VXNIP_TOOLING_ROOT:-$(cd "$script_dir/.." && pwd)}
 # Both operators supply the same trusted, local shell configuration.
 source "$layout"
 : "${CLUSTER:?}" "${MANAGER_IP:?}" "${LAN_CIDR:?}" "${DOCKER_CIDR:?}" "${CP_IP:?}"
