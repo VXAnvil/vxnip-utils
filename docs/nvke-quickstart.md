@@ -10,10 +10,11 @@ Starting with a fresh Ubuntu host and no NVKE assets? First follow [Prepare publ
 
 If you followed the public-inputs guide, use its verified `management-bundle/` and proceed to the installer command below. The following build and packaging commands are alternatives for users preparing their own compatible inputs.
 
-Use the kubeconfig and tooling of an existing compatible management site, or create a new site below. Prepare a checkout of the pinned NVKE revision, the matching NVKE images, and the Linux tools `kind`, `kubectl`, `clusterctl`, `helm`, and `nvkectl`. The public-inputs guide builds `vxnip-controller` from the fixed release source. If you already have the inputs, build it for the management host's architecture into the same tools directory:
+Use the kubeconfig and tooling of an existing compatible management site, or create a new site below. Prepare a checkout of the pinned NVKE revision, the matching NVKE images, and the Linux tools `kind`, `kubectl`, `clusterctl`, `helm`, and `nvkectl`. The public-inputs guide builds `vxnip-controller` from the fixed release source. If you already have the inputs, build it for the management host's architecture into the same tools directory. `make provider` checks out the pinned provider commit in `.provider` and copies in the provider files this repository uses:
 
 ```bash
-go build -o "$LINUX_TOOL_DIR/vxnip-controller" ./cmd/vxnip-controller
+make provider
+(cd .provider && go build -o "$LINUX_TOOL_DIR/vxnip-controller" ./cmd/vxnip-controller)
 ```
 
 For a Docker control plane, build the four-image bundle using the [image workflow](operations.md#build-a-reproducible-control-plane-image). For a management-only bundle:
@@ -53,7 +54,7 @@ sudo bash /path/to/worker01-invitation/enroll.sh /path/to/verified-worker-artifa
 sudo "$bundle/bin/kubectl" --kubeconfig /var/lib/vxnip-nvke/management.kubeconfig get vxniphosts
 ```
 
-Use [the NVKE adapter example](development.md#test-the-nvke-infra-adapter) to allocate a control plane and the first worker. Compare the workload Node's `spec.providerID` with the management cluster Machine's `spec.providerID`. A reboot of the same allocation should preserve this identifier. Releasing and allocating again creates a new Machine.
+Use [the NVKE adapter example](https://github.com/VXAnvil/cluster-api-provider-vxnip/blob/main/docs/development.md#test-the-nvke-infra-adapter) to allocate a control plane and the first worker. Compare the workload Node's `spec.providerID` with the management cluster Machine's `spec.providerID`. A reboot of the same allocation should preserve this identifier. Releasing and allocating again creates a new Machine.
 
 <a id="use-a-docker-control-plane-with-an-nvidia-gpu-worker"></a>
 
@@ -183,4 +184,4 @@ bash "$provider_dir/scripts/install-nvke-docker-gpu.sh" verify layout.env "$inst
 kubectl --kubeconfig "$install_dir/workload.kubeconfig" get nodes -o wide -L kubernetes.io/arch
 ```
 
-For a remote ARM64 worker such as DGX Spark, prepare the verified ARM64 artifacts and use the [generic NVKE adapter workflow](development.md#test-the-nvke-infra-adapter). Validate routing between the workload API, SPIRE, and the worker, and confirm Pod network connectivity before scheduling work.
+For a remote ARM64 worker such as DGX Spark, prepare the verified ARM64 artifacts and use the [generic NVKE adapter workflow](https://github.com/VXAnvil/cluster-api-provider-vxnip/blob/main/docs/development.md#test-the-nvke-infra-adapter). Validate routing between the workload API, SPIRE, and the worker, and confirm Pod network connectivity before scheduling work.

@@ -31,6 +31,8 @@ PY_VERIFY
 python3 -m zipfile -e vxnip-cluster.zip "$HOME/.agents/skills"
 ```
 
+Skill and runtime releases up to `skill-v0.3.0-rc.5` and `runtime-v0.3.0-rc.2` were published from the provider repository and stay there. Later releases are published from [vxnip-utils](https://github.com/VXAnvil/vxnip-utils/releases).
+
 This installs `vxnip-cluster/`; invoke `$vxnip-cluster` in Codex. For Claude Code, extract into `$HOME/.claude/skills` and invoke `/vxnip-cluster`. Back up an existing folder before replacing it, and complete interrupted runs with their exact original runtime and plan.
 
 Then ask, for example:

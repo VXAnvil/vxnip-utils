@@ -93,6 +93,18 @@ test "$(git -C nvke rev-parse HEAD)" = 2f31480b360cbd7fc9d9db7a6ba274a8d0fd5049
 
 Use a new workspace directory. Stop if an output or checkout already exists; do not overwrite a different installation.
 
+These commands use the `runtime-v0.3.0-rc.2` Provider release, which was published before the installers and build scripts moved to vxnip-utils and still contains them. To build with a later vxnip-utils commit instead, check it out and let it fetch the provider files it pins:
+
+```bash
+git init utils
+git -C utils remote add origin https://github.com/VXAnvil/vxnip-utils.git
+git -C utils fetch --depth 1 origin FULL_UTILS_COMMIT
+git -C utils checkout --detach FETCH_HEAD
+make -C utils provider
+```
+
+Then run `utils/scripts/` wherever this page runs `provider/scripts/`, and build `vxnip-controller` in `utils/.provider`, the provider checkout at the commit pinned in `utils/config/provider-pin.json`.
+
 ## Download and verify management tools
 
 These are the versions used by the pinned path: kind v0.32.0, kubectl v1.36.3, clusterctl v1.13.6 and Helm v4.2.4. The clusterctl digest comes from the chosen public GitHub Release asset metadata. The other tools publish checksum files.
