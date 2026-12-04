@@ -50,7 +50,21 @@ checkout() {
     git -C "$directory" -c core.hooksPath=/dev/null checkout --detach FETCH_HEAD
     [[ $(git -C "$directory" rev-parse HEAD) == "$revision" ]]
 }
-provider_revision=${VXNIP_PROVIDER_REVISION:-1572417448776e3d22a25f4c4a98559a81aaabe2}
+utils_revision=${VXNIP_UTILS_REVISION:-}
+if [[ -n $utils_revision ]]; then
+    [[ $utils_revision =~ ^[a-f0-9]{40}$ ]] || { echo 'vxnip-utils source requires an exact commit.' >&2; exit 1; }
+    checkout https://github.com/VXAnvil/vxnip-utils.git "$utils_revision" utils
+    # The provider revision is the one pinned by this vxnip-utils commit.
+    pinned=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["commit"])' utils/config/provider-pin.json)
+    provider_revision=${VXNIP_PROVIDER_REVISION:-$pinned}
+    [[ $provider_revision == "$pinned" ]] || { echo "Provider revision differs from the vxnip-utils pin $pinned." >&2; exit 1; }
+    tooling=utils
+else
+    # Runtimes up to runtime-v0.3.0-rc.2 were built from one provider commit
+    # that also held this tooling.
+    provider_revision=${VXNIP_PROVIDER_REVISION:-1572417448776e3d22a25f4c4a98559a81aaabe2}
+    tooling=provider
+fi
 [[ $provider_revision =~ ^[a-f0-9]{40}$ ]] || { echo 'Provider source requires an exact commit.' >&2; exit 1; }
 checkout https://github.com/VXAnvil/cluster-api-provider-vxnip.git "$provider_revision" provider
 # Released runtimes keep their exact historical source pin. Validate the native
@@ -59,6 +73,9 @@ checkout https://github.com/VXAnvil/cluster-api-provider-vxnip.git "$provider_re
    -f provider/config/crd/vxnip.infrastructure.cluster.x-k8s.io_vxniphosts.yaml ]] || {
     echo 'Provider pin must contain the native VXNIP controller and API.' >&2; exit 1;
 }
+if [[ $tooling == utils ]]; then
+    VXNIP_PROVIDER_ROOT=$PWD/provider bash utils/scripts/fetch-provider.sh
+fi
 checkout https://github.com/dsx-ai-factory/nvke.git \
   2f31480b360cbd7fc9d9db7a6ba274a8d0fd5049 nvke
 
@@ -138,7 +155,7 @@ for tool in nvke-agent spire-agent; do
 done
 docker rm "$cid" >/dev/null
 trap - EXIT
-python3 provider/scripts/fetch-ovn-portmap.py --arch "$arch" --output "$root/artifacts/vxnip-portmap"
+python3 "$tooling/scripts/fetch-ovn-portmap.py" --arch "$arch" --output "$root/artifacts/vxnip-portmap"
 (cd artifacts && sha256sum nvke-kubeadm-distro-*_"${arch}".deb nvke-cni-ovn-*_"${arch}".deb \
   nvke-agent spire-agent nvke-agent.service spire-agent.service vxnip-portmap >SHA256SUMS)
 if [[ $mode == --node-only ]]; then
@@ -149,10 +166,10 @@ docker build -f nvke/controller/Dockerfile --build-arg BUILD_VERSION=2f31480b \
   -t vxnip-public-nvke-controller:2f31480b nvke >logs/controller-image.log 2>&1
 docker build -f nvke/controller/test/fixtures/Dockerfile -t docker.local/cwe-profiles:public-2f31480b \
   nvke/controller/test/fixtures >logs/profile-image.log 2>&1
-bash provider/scripts/build-nvke-control-plane.sh vxnip-public-node-base:2f31480b \
+bash "$tooling/scripts/build-nvke-control-plane.sh" vxnip-public-node-base:2f31480b \
   "$root/artifacts" vxnip-control-plane:public-1.36.3 "/boot/config-$(uname -r)" >logs/control-plane-image.log 2>&1
 docker pull kindest/node:v1.36.4
 VXNIP_CONTROL_PLANE_IMAGE=vxnip-control-plane:public-1.36.3 \
-  bash provider/scripts/package-nvke-management.sh "$root/nvke" "$root/tools" kindest/node:v1.36.4 \
+  bash "$tooling/scripts/package-nvke-management.sh" "$root/nvke" "$root/tools" kindest/node:v1.36.4 \
   vxnip-public-nvke-controller:2f31480b docker.local/cwe-profiles:public-2f31480b "$root/management-bundle"
 (cd management-bundle && sha256sum --quiet -c SHA256SUMS)

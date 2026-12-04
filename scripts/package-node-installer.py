@@ -5,6 +5,7 @@ import gzip
 import io
 import json
 from pathlib import Path
+import subprocess
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +18,13 @@ FILES = [
     "scripts/node-gpu.py",
     "scripts/verify-prepared-node.py",
 ]
+
+
+def require_provider_files():
+    # Only a source checkout has fetch-provider.sh; bundles on hosts do not.
+    script = ROOT / "scripts/fetch-provider.sh"
+    if script.is_file() and subprocess.run(["bash", str(script), "--check"]).returncode:
+        raise SystemExit(1)
 
 
 def pack(output, network_profile=None):
@@ -46,6 +54,7 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument('--network-profile', type=Path)
     args = parser.parse_args()
+    require_provider_files()
     profile = None
     if args.network_profile:
         import importlib.util

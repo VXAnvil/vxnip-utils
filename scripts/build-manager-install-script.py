@@ -21,7 +21,7 @@ FILES = [*node_pack.FILES, 'scripts/manager-install.py', 'scripts/manager-upgrad
          'skills/vxnip-cluster/references/runtime-artifacts.json',
          'skills/vxnip-cluster/scripts/artifacts.py', 'skills/vxnip-cluster/scripts/images.py',
          'skills/vxnip-cluster/scripts/gpu.py',
-         'skills/vxnip-cluster/scripts/prerequisites.sh']
+         'skills/vxnip-cluster/scripts/prerequisites.sh', 'install-node.sh.sha256']
 
 
 def payload():
@@ -78,6 +78,7 @@ VXNIP_MANAGER_INSTALLER_PYTHON
 
 
 if __name__ == '__main__':
+    node_pack.require_provider_files()
     for name, removal in [('install-manager.sh', False), ('uninstall.sh', True)]:
         target = ROOT / name
         target.write_text(content(removal))

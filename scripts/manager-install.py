@@ -25,6 +25,8 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 BASE = Path('/var/lib/vxnip-manager')
 OWNER = 'vxnip.nvke.dev/manager-installation'
+# A vxnip-utils commit whose install-node.sh matches install-node.sh.sha256.
+NODE_INSTALLER = 'https://raw.githubusercontent.com/VXAnvil/vxnip-utils/318e712ed282fd22c6c75224b962e79d1e097fbb/install-node.sh'
 
 
 def module(name, path):
@@ -581,7 +583,9 @@ WantedBy=multi-user.target
             if slot not in self.state['slots']:
                 self.issue(slot)
         print('✅ A is ready: manager and workload CP are healthy. Install workers to enroll them.', flush=True)
-        print('Worker installation command: curl -fsSL https://raw.githubusercontent.com/VXAnvil/cluster-api-provider-vxnip/codex/agent-enrollment/install-node.sh | sudo bash', flush=True)
+        expected = (ROOT / 'install-node.sh.sha256').read_text().split()[0]
+        print("Worker installation command: curl --proto '=https' --proto-redir '=https' -fsSL " + NODE_INSTALLER +
+              " -o install-node.sh && echo '" + expected + "  install-node.sh' | sha256sum -c - && sudo bash install-node.sh", flush=True)
         print('Manager address: https://' + self.state['address'] + ':19443', flush=True)
         for slot, record in self.state['slots'].items():
             if slot != 'control-plane' and record.get('code'):

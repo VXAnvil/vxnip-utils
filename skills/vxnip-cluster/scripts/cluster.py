@@ -24,6 +24,9 @@ import prepare
 
 HERE = Path(__file__).resolve().parent
 BUNDLE_MANIFEST = HERE.parent / 'references/runtime-artifacts.json'
+# Must equal the sources of references/runtime-artifacts.json. Runtimes published
+# before the vxnip-utils split pin one provider commit holding the tooling too;
+# runtimes published from vxnip-utils also pin a separate 'utils' revision.
 RELEASE = {'provider': '1572417448776e3d22a25f4c4a98559a81aaabe2',
            'nvke': '2f31480b360cbd7fc9d9db7a6ba274a8d0fd5049'}
 SSH_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',

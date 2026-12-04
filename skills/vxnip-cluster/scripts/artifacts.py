@@ -13,7 +13,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-ORIGIN = 'https://github.com/VXAnvil/cluster-api-provider-vxnip/releases/download/'
+ORIGIN = 'https://github.com/VXAnvil/vxnip-utils/releases/download/'
+# Runtimes up to runtime-v0.3.0-rc.2 were published from the provider repository.
+LEGACY_ORIGIN = 'https://github.com/VXAnvil/cluster-api-provider-vxnip/releases/download/'
 
 
 class DownloadBlocked(RuntimeError):
@@ -32,9 +34,10 @@ def validate_asset(asset, role, arch):
     if not isinstance(asset.get('unpacked_size'), int) or not 0 < asset['unpacked_size'] <= 16 * 2**30:
         raise ValueError('Invalid unpacked runtime size')
     url = asset.get('url', '')
-    if not url.startswith(ORIGIN) or urllib.parse.urlsplit(url).query or urllib.parse.urlsplit(url).fragment:
+    origin = next((o for o in (ORIGIN, LEGACY_ORIGIN) if url.startswith(o)), None)
+    if not origin or urllib.parse.urlsplit(url).query or urllib.parse.urlsplit(url).fragment:
         raise ValueError('Runtime assets must use the official public GitHub release')
-    suffix = url.removeprefix(ORIGIN)
+    suffix = url.removeprefix(origin)
     if not re.fullmatch(r'runtime-v[0-9A-Za-z.-]+/vxnip-(manager|node)-(amd64|arm64)\.tar\.gz', suffix):
         raise ValueError('Invalid versioned runtime asset URL')
     if suffix.split('/')[-1] != f'vxnip-{role}-{arch}.tar.gz':

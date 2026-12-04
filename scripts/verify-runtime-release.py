@@ -5,7 +5,6 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
-import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'skills/vxnip-cluster/scripts'))
@@ -46,5 +45,4 @@ if __name__ == '__main__':
     parser.add_argument('directory', type=Path)
     parser.add_argument('--tag', required=True)
     args = parser.parse_args()
-    revision = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
-    verify(args.directory, args.tag, dict(RELEASE, provider=revision))
+    verify(args.directory, args.tag, publisher.checkout_sources())

@@ -13,7 +13,8 @@ concurrency:
 
 jobs:
   verify-ci:
-    if: github.event.deleted != true
+    # Release URLs and source pins name VXAnvil/vxnip-utils; forks do not publish.
+    if: github.event.deleted != true && github.repository == 'VXAnvil/vxnip-utils'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

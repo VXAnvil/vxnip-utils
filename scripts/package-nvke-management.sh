@@ -20,6 +20,7 @@ staging=$(mktemp -d "$(dirname "$output")/.nvke-bundle.XXXXXX")
 trap 'rm -rf -- "$staging"' EXIT
 mkdir "$staging/bin" "$staging/nvke" "$staging/provider"
 repo=$(cd "$(dirname "$0")/.." && pwd)
+bash "$repo/scripts/fetch-provider.sh" --check
 # An explicit file list keeps tests, source code and optional lab tools out of
 # the runtime bundle. Preserve the existing paths and executable permissions.
 manifest="$repo/config/management-bundle-files.txt"
