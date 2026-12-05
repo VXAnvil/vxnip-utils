@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = Path('/var/lib/vxnip-manager')
 OWNER = 'vxnip.nvke.dev/manager-installation'
 # A vxnip-utils commit whose install-node.sh matches install-node.sh.sha256.
-NODE_INSTALLER = 'https://raw.githubusercontent.com/VXAnvil/vxnip-utils/1e87309f607ebeff69499fb1258811ba80779235/install-node.sh'
+NODE_INSTALLER = 'https://raw.githubusercontent.com/VXAnvil/vxnip-utils/ef49b53046fd8bd7491287c83595b2b7a1f23a1f/install-node.sh'
 SYSTEM_UNITS = Path('/etc/systemd/system')
 NETWORK_CONFIG = Path('/etc/vxnip/network')
 
