@@ -45,6 +45,25 @@ NVKE may reapply netplan while joining a node, which can replace its interface o
 
 The endpoint is a provisioned NVKE management/workload cluster with fresh readiness and network checks and a kubeconfig location. Model bundles and acir-produced Helm charts belong to the user's subsequent deployment workflow.
 
+## Optional: mixed user-provided networks
+
+Choose `network_mode: mixed` when runtime paths combine routed LAN, company VPN
+or Tailscale. Each `ssh` value remains an independent access alias/IP/hostname;
+each optional `address` selects an IPv4 assigned to that host for Kubernetes.
+A CGNAT address is not evidence that Tailscale must be installed. This mode does
+not change Tailscale login, accept-routes, advertisements or VPN routes. The user
+must route both the manager SPIRE endpoint and the separately allocated Docker
+workload CP API through the real network, preserving source addresses and reply
+traffic, and allow OVN UDP 6081 between all runtime peers.
+
+Before preparing a worker, the executor checks route/link MTU and source-bound
+TCP to CP 6443 and A 30441. It uses the actual planned CP Pod MTU budget and
+keeps the final Pod/Service/egress/HostPort checks. Existing LAN `/32` recovery
+is not installed in mixed mode. Network setup remains the user's responsibility.
+This requires the current source/skill package; older release ZIPs are unchanged.
+Automatic worker renumbering is provided by the Agent manager installer, not
+this legacy SSH executor.
+
 ## Optional: Tailscale
 
 Only select `network_mode: tailscale` when requested for remote machines. Example for preserving an existing mixed-architecture cluster over Tailscale:

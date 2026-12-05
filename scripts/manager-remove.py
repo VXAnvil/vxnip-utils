@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sys
 import time
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('manager_install_remove', ROOT / 'scripts/manager-install.py')
@@ -151,6 +152,9 @@ class Removal:
 
     def peer_cleanup(self, slot):
         install.archive_peer_network(self.m, int(slot.split('-')[1]))
+        recovery = install.module('retired_address_recovery',ROOT/'scripts/manager-address-recovery.py')
+        runtime = SimpleNamespace(command=install.command,NETWORK_CONFIG=install.NETWORK_CONFIG,SYSTEM_UNITS=install.SYSTEM_UNITS)
+        recovery.cleanup_released(self.m,int(slot.split('-')[1]),install.node,runtime)
 
     def worker(self, slot):
         lifecycle = self.m.state.setdefault('lifecycle', {}).setdefault('workers', {})

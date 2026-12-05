@@ -1,0 +1,26 @@
+# Read authenticated address proofs. Allocation/status writes remain owned by
+# the Provider/manager; the existing namespace Role permits NVKE annotations.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: vxnip-address-observer
+rules:
+  - apiGroups: [vxnip.infrastructure.cluster.x-k8s.io]
+    resources: [vxniphosts]
+    verbs: [get, list, watch]
+  - apiGroups: [infrastructure.cluster.x-k8s.io]
+    resources: [vxnipmachines]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: vxnip-address-observer
+subjects:
+  - kind: ServiceAccount
+    name: nvke-controller
+    namespace: nvke-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: vxnip-address-observer

@@ -78,17 +78,20 @@ control-plane)
         (( mtu >= min_mtu )) || min_mtu=$mtu
     done
     installer=$provider/scripts/install-nvke-docker-gpu.sh
-    if [[ -z $WORKER_IPS ]]; then
+    if [[ -z $WORKER_IPS || $NETWORK_MODE == mixed ]]; then
         # Use the skill's reviewed installer with the verified bundle's helper and image.
         installer=$ROOT/runtime/install-nvke-docker-gpu.sh
         export VXNIP_TOOLING_ROOT=$provider
         # Reserve the overlay allowance against the common 1280-byte tailnet MTU.
-        min_mtu=$(python3 "$provider/scripts/vxnip-network.py" --peer 1.1.1.1 --mtu-only)
-        (( min_mtu <= 1180 )) || min_mtu=1180
+        if [[ -z $WORKER_IPS ]]; then
+            min_mtu=$(python3 "$provider/scripts/vxnip-network.py" --peer 1.1.1.1 --mtu-only)
+            (( min_mtu <= 1180 )) || min_mtu=1180
+        fi
     fi
     export OVN_MTU=$min_mtu
     bash "$installer" check-control-plane "$layout" "$tenant"
     bash "$installer" control-plane "$layout" "$tenant"
+    if [[ $NETWORK_MODE == mixed ]]; then printf '%s\n' "$min_mtu" >"$tenant/ovn-mtu"; fi
     # The existing installer scopes firewall rules to a single worker. Give each
     # additional peer its own immutable recovery unit instead of assuming LAN access.
     read -r -a peers <<<"$WORKER_IPS"
@@ -100,7 +103,9 @@ control-plane)
             for variable in CLUSTER MANAGER_IP LAN_CIDR DOCKER_CIDR CP_IP POD_CIDR SERVICE_CIDR WORKER_IP WORKER_GATEWAY NETWORK_MODE; do
                 printf '%s=%q\n' "$variable" "${!variable}"
             done >"$peer_layout"
-            bash "$provider/scripts/configure-vxnip-manager-network.sh" --install "$peer_layout"
+            network_program=$provider/scripts/configure-vxnip-manager-network.sh
+            if [[ $NETWORK_MODE == mixed ]]; then network_program=$ROOT/runtime/configure-vxnip-manager-network.sh; fi
+            bash "$network_program" --install "$peer_layout"
         )
     done
     ;;
@@ -109,6 +114,7 @@ handoff)
     mkdir "$ROOT/handoff"
     cp -a "$provider" "$ROOT/handoff/provider"
     cp "$PROVIDER_PUBLIC_KEY" "$ROOT/handoff/provider.pub"
+    if [[ $NETWORK_MODE == mixed ]]; then cp "$tenant/ovn-mtu" "$ROOT/handoff/ovn-mtu"; fi
     ;;
 protect)
     python3 "$ROOT/runtime/preserve.py" save "$ROOT/protected.json"
@@ -139,6 +145,10 @@ tailscale-worker)
         fi
     done
     ;;
+mixed-worker)
+    # Only observe user-managed routes and connectivity. No VPN/route changes.
+    python3 "$ROOT/runtime/connectivity.py" "$ROOT/settings.json"
+    ;;
 worker)
     artifacts=$ROOT/input/artifacts
     (cd "$artifacts" && sha256sum --quiet -c SHA256SUMS)
@@ -151,7 +161,7 @@ worker)
         bash "$ROOT/input/provider/scripts/prepare-nvke-vm-worker.sh" "$artifacts" "$WORKER_USER" "$ROOT/input/provider.pub"
     fi
     recovery=$ROOT/input/provider/scripts/configure-nvke-lab-host-recovery.sh
-    if [[ $NETWORK_MODE == tailscale ]]; then
+    if [[ $NETWORK_MODE == tailscale || $NETWORK_MODE == mixed ]]; then
         bash "$recovery" --install worker "$NODE_IP" "$CP_IP" "$MANAGER_IP"
     else
         bash "$recovery" --install worker "$NODE_IP" "$CP_IP" "$MANAGER_IP" "$MANAGER_IP"

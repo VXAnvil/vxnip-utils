@@ -10,6 +10,14 @@ Bare-metal creation retains the shared Docker/containerd 2.x runtime, driver, ex
 
 LAN is the default: machines on the same directly connected subnet do not need Tailscale installed, an account or route approval. One manager can prepare multiple AMD64/ARM64 workers. Cross-VLAN routing is not yet supported by the LAN preflight.
 
+The current source also supports `network_mode: mixed` for routed LAN/company
+VPN/Tailscale combinations. Users provide connectivity; the executor observes
+each route, binds preflight to the selected runtime IP and checks actual MTU.
+It does not authenticate or reconfigure Tailscale in this mode. Existing final
+Pod/Service/egress/HostPort checks remain required. See [mixed networking](mixed-network-address-recovery.md).
+Older published skill ZIPs remain unchanged. Worker IP recovery belongs to the
+new Agent manager workflow, rather than the legacy SSH executor.
+
 Only when explicitly selecting `network_mode: tailscale` must Tailscale already be authenticated. Creation merges explicit route advertisements, retains other preferences, enables worker route acceptance, preserves source addresses and derives OVN MTU from peer paths. Missing tailnet route/grant approval becomes a resumable gate before worker preparation. Existing mode only observes routes, preferences, endpoints and MTU; it never attempts a repair.
 
 ## Install and use

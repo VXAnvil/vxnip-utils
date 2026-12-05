@@ -4,6 +4,15 @@ The installers on this page set up an Agent manager, enroll nodes and remove the
 
 The provider files these commands use (`scripts/issue-agent-invitation.py`, `scripts/install-node-agent.sh`, the CRDs and the helper) are copied in by `make provider`. Run it once in a checkout before the commands below.
 
+New A installations default to `--network-mode mixed`: Tailscale is optional and
+the user provides bidirectional host, workload API and Pod transport routing.
+`lan` and `tailscale` explicitly opt into their existing scoped route setup.
+The matching Agent/Provider/NVKE versions also coordinate worker IP changes with
+identity checks, durable local recovery and Pod/Service verification before
+restoring scheduling. Existing sites are not automatically migrated. Read
+[mixed networks and worker IP recovery](mixed-network-address-recovery.md)
+before choosing addresses or starting a DHCP acceptance run.
+
 ## Existing-site migration
 
 Build the controller for the manager's native Linux architecture from the pinned provider checkout that `make provider` keeps in `.provider`. For AMD64:

@@ -16,6 +16,14 @@ Two explicit modes are available:
 - `mode: existing`: read-only examination of the selected management/workload cluster and physical hosts. It permits mixed architectures, Tailscale and already allocated bare-metal workers without sudo. It never uploads an executor, builds assets, changes routes, creates Pods or installs components. Use this mode when the user's machines already belong to the cluster they want to preserve.
 - `mode: create`: a dedicated Ubuntu 24.04 AMD64/ARM64 manager with unallocated Ubuntu 24.04 VM or bare-metal workers. AMD64 and ARM64 can be mixed. Download pinned prebuilt runtime assets for each architecture. The default `network_mode: lan` supports multiple workers on the same subnet without Tailscale, a tailnet account or route approval. Explicit `network_mode: tailscale` supports remote workers on 100.64.0.0/10 with an existing authenticated Tailscale interface. Routed VLANs are not yet validated by the LAN executor; do not silently switch networks or install Tailscale.
 
+For routed LAN/company VPN/Tailscale combinations select `network_mode: mixed`.
+The user supplies bidirectional runtime routes and firewall permissions. Keep
+SSH access targets separate from selected, locally assigned runtime addresses.
+This mode checks route, source-bound API/SPIRE TCP reachability and MTU without
+installing/authenticating Tailscale or changing VPN routes/preferences. Run final
+Pod/Service/egress/HostPort checks; TCP access alone is insufficient. The legacy
+SSH executor does not install the new Agent worker address coordinator.
+
 New managers need 6 CPUs, 16 GiB total/12 GiB available RAM, 40 GiB free disk in release mode (100 GiB for source builds) and a matching kernel config. Workers need 2 CPUs, 4 GiB RAM and 20 GiB free disk. An explicit `experimental_desktop: true` allows an Ubuntu 26.04 AMD64 manager with 14 GiB total/11 GiB available RAM for zero-worker creation with prebuilt artifacts. See the executor reference for its restrictions. Creation requires trusted SSH, Python 3 and non-interactive sudo; the caller needs Python 3.10+ and OpenSSH on macOS/Linux.
 
 Bare-metal creation uses an isolated containerd socket/root and OVN local gateway, preserving existing Docker, shared containerd 2.x, driver, default route and containers. Unknown allocation/CNI state is a blocker, never evidence that a host is free. Active Kubernetes allocations cannot be adopted, reset or migrated by choosing `create`. Existing cluster inspection does not add workers or perform upgrades. GPU software is opt-in: set `gpu: true` on each requested NVIDIA worker. Read [GPU/CDI setup](references/gpu.md) for prerequisites and verification. Model deployment remains separate.

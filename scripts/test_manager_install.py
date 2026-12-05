@@ -142,6 +142,18 @@ class ManagerTests(unittest.TestCase):
         value = manager.choose_networks([{'dst': '172.30.96.0/24'}, {'dst': '10.220.0.0/16'}, {'dst': 'default'}])
         self.assertEqual(value['docker'], '172.30.97.0/24'); self.assertEqual(value['pod'], '10.219.0.0/16')
 
+    def test_ready_nodes_do_not_hide_unfinished_address_recovery(self):
+        value=self.fixture(); (value.path/'workload.kubeconfig').touch()
+        nodes=[{'metadata':{'name':n,'uid':n},'spec':{},'status':{'conditions':[{'type':'Ready','status':'True'}]}} for n in ('cp','worker')]
+        value.w=Mock(return_value=json.dumps({'items':nodes}))
+        self.assertTrue(value.status()['ready'])
+        value.state['addressPendingSlots']={'worker-1':'10.0.0.30'}
+        self.assertFalse(value.status()['ready'])
+        value.state['addressPendingSlots']={}; value.state['addressRecoveries']={'worker-1':{'phase':'network'}}
+        self.assertFalse(value.status()['ready'])
+        value.state['addressRecoveries']['worker-1']['phase']='complete'
+        self.assertTrue(value.status()['ready'])
+
     def test_manager_accepts_newer_ubuntu_without_an_upper_version_limit(self):
         for version in [(24, 4), (24, 10), (26, 4), (30, 4)]:
             with self.subTest(version=version), patch.object(manager.os, 'geteuid', return_value=0), \
@@ -226,7 +238,7 @@ class ManagerTests(unittest.TestCase):
         saved = json.loads((path / 'state.json').read_text())
         self.assertEqual(saved['protectedContainers'], {})
         self.assertEqual(saved['steps'], {})
-        preflight.assert_called_once_with('192.168.50.10', compact=True)
+        preflight.assert_called_once_with('192.168.50.10', compact=True, network_mode='mixed')
 
     def test_existing_but_unavailable_docker_is_not_treated_as_a_fresh_host(self):
         args = self.fresh_arguments()

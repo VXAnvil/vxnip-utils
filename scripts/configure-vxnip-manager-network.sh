@@ -11,7 +11,7 @@ source "$layout"
 : "${WORKER_IP?Set WORKER_IP explicitly (empty for a control-plane-only layout)}"
 [[ $CLUSTER =~ ^vxnip-[a-z0-9-]+$ && $CLUSTER != *- ]]
 network_mode=${NETWORK_MODE:-lan}
-[[ $network_mode == lan || $network_mode == tailscale ]]
+[[ $network_mode == lan || $network_mode == tailscale || $network_mode == mixed ]]
 python3 - "$CP_IP" "$MANAGER_IP" "$WORKER_IP" <<'PY'
 import ipaddress
 import sys
@@ -36,14 +36,18 @@ iface=$(ip -j -4 route get 1.1.1.1 | python3 -c 'import json,sys;print(json.load
 ensure() {
     local table=$1 chain=$2
     shift 2
+    local -a scope=()
+    if [[ $table == filter && ${NETWORK_RULES_VERSION:-1} == 2 ]]; then
+        scope=(-m comment --comment "$CLUSTER-peer")
+    fi
     if [[ $mode == --remove ]]; then
-        while iptables -w 5 -t "$table" -C "$chain" "$@" 2>/dev/null; do
-            iptables -w 5 -t "$table" -D "$chain" "$@"
+        while iptables -w 5 -t "$table" -C "$chain" "${scope[@]}" "$@" 2>/dev/null; do
+            iptables -w 5 -t "$table" -D "$chain" "${scope[@]}" "$@"
         done
         return
     fi
-    iptables -w 5 -t "$table" -C "$chain" "$@" 2>/dev/null ||
-        iptables -w 5 -t "$table" -I "$chain" 1 "$@"
+    iptables -w 5 -t "$table" -C "$chain" "${scope[@]}" "$@" 2>/dev/null ||
+        iptables -w 5 -t "$table" -I "$chain" 1 "${scope[@]}" "$@"
 }
 if [[ $mode == --remove ]]; then
     if systemctl cat "$CLUSTER-network.service" >/dev/null 2>&1; then

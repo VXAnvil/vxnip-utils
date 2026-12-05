@@ -12,7 +12,7 @@ Installers, the cluster setup skill and lab tooling for [VXNIP](https://github.c
 
 The manager OS check accepts Ubuntu 24.04 and newer without an upper version limit. Node installers also retain Ubuntu 22.04 compatibility. Dependency, resource and existing-allocation checks still apply.
 
-For machines in one tailnet, use the manager's locally assigned Tailscale IPv4 address. The installer checks that it belongs to an authenticated `tailscale0`, advertises the workload CP host route while preserving existing advertisements, and lets workers accept the approved route. If the tailnet requires subnet-route approval, approve the printed CP `/32` in its admin console and rerun the same worker installer. SSH between manager and workers is not required. CP teardown withdraws only the route created by that installation.
+New Agent sites default to `--network-mode mixed`: use LAN, company VPN or Tailscale in any combination, with bidirectional routing supplied by the user. Tailscale is optional; `100.x` does not imply it must be installed. Explicit `lan` and `tailscale` modes retain their scoped route automation. Agent installation/polling uses authenticated HTTPS and needs no management-side SSH. Kubernetes API, SPIRE and Pod transport still require their own reachable paths. See [mixed networks and worker IP recovery](docs/mixed-network-address-recovery.md) for endpoints, MTU, commands and the coordinated recovery contract.
 
 For a fresh installation after retirement, remove the workload CP on A, finish `install-node.sh --retire` locally on each released Worker, then remove the manager. Completed manager state and peer recovery files are archived automatically; the original installation commands can create a new site with new invitations. Models in independent host directories, GPU software and shared runtimes are preserved. See [retirement and reinstallation](docs/agent-enrollment.md#retire-and-install-again).
 
@@ -35,6 +35,7 @@ Management bundles keep the merged layout under `provider/`, so installed sites 
 | Guide | Contents |
 | --- | --- |
 | [Agent installation](docs/agent-enrollment.md) | Agent manager setup, one-command node installation, automatic NVIDIA dependencies, removal and teardown |
+| [Mixed networks and worker IP recovery](docs/mixed-network-address-recovery.md) | Optional Tailscale, user-owned connectivity, authenticated worker renumbering and recovery limits |
 | [Cluster setup skill](docs/cluster-skill.md) | Codex/Claude Code setup from prebuilt runtimes, mixed architectures, LAN/optional Tailscale and read-only cluster inspection |
 | [Prepare public inputs](docs/public-inputs.md) | Fresh Ubuntu: fixed source, verified tools, node artifacts and management bundle |
 | [NVKE setup](docs/nvke-quickstart.md) | Management site, worker enrollment, Docker control plane and GPU worker example |

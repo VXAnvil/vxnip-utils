@@ -427,6 +427,25 @@ class BootstrapTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'same directly connected LAN'):
             self.plan()
 
+    def test_mixed_allows_per_host_lan_vpn_and_cgnat_addresses_without_tailscale(self):
+        self.config.update(network_mode='mixed', workers=[{'ssh':'worker','address':'100.90.1.20'}, {'ssh':'worker2'}])
+        self.machines['worker'] = facts('100.90.1.20','b')
+        self.machines['worker2'] = facts('10.20.1.30','c')
+        for machine in self.machines.values():
+            machine.update(tailscale=None, tailscale_state=None)
+        plan = self.plan()
+        self.assertEqual([w['address'] for w in plan['workers']], ['100.90.1.20','10.20.1.30'])
+        self.assertTrue(any('user-provided' in change for change in plan['changes']))
+        actions = []
+        with patch.object(cluster,'probe',side_effect=lambda alias:copy.deepcopy(self.machines[alias])), \
+             patch.object(cluster,'upload_runtime'), patch.object(cluster,'transfer'), patch.object(cluster,'transfer_artifacts'), \
+             patch.object(cluster,'phase',side_effect=lambda node,plan,name,log:actions.append((node['ssh'],name))), \
+             patch.object(cluster,'remote',return_value=json.dumps({'ready':True,'plan_digest':cluster.digest(plan)}).encode()):
+            cluster.apply(plan,self.state)
+        for name in ('worker','worker2'):
+            self.assertLess(actions.index((name,'mixed-worker')), actions.index((name,'worker')))
+        self.assertFalse(any(phase=='tailscale-worker' for _,phase in actions))
+
     def test_management_and_workload_containers_never_share_a_name(self):
         for site in ('vxnip-lab', 'vxnip-' + 'a' * 20):
             self.config['site'] = site

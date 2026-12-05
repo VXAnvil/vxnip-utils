@@ -35,7 +35,10 @@ elif name=='tailscale' and args[:2]==['debug','prefs']:
             calls=[json.loads(x) for x in (root/'calls.jsonl').read_text().splitlines()]
             self.assertIn(['tailscale','set','--advertise-routes=192.168.50.99/32'],calls)
 
-    def test_removal_is_scoped_idempotent_and_never_adds_rules_or_changes_policy(self):
+    def test_version_two_peer_rules_have_distinct_ownership(self):
+        self.test_removal_is_scoped_idempotent_and_never_adds_rules_or_changes_policy(version=2)
+
+    def test_removal_is_scoped_idempotent_and_never_adds_rules_or_changes_policy(self, version=1):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp); binary = root / 'bin'; binary.mkdir()
             script = (ROOT / 'scripts/configure-vxnip-manager-network.sh').read_text()
@@ -45,6 +48,8 @@ elif name=='tailscale' and args[:2]==['debug','prefs']:
             entry = root / 'network.sh'; entry.write_text(script)
             layout = root / 'layout.env'
             layout.write_text('CLUSTER=vxnip-unit-peer-1\nCP_IP=172.30.96.20\nMANAGER_IP=192.168.50.10\nWORKER_IP=192.168.50.11\nTRANSPORT=agent\n')
+            if version==2:
+                layout.write_text(layout.read_text()+'NETWORK_MODE=mixed\nNETWORK_RULES_VERSION=2\n')
             fake = '''import json,os,sys
 from pathlib import Path
 name=Path(sys.argv[0]).name;args=sys.argv[1:];root=Path(os.environ['NETWORK_TEST'])
@@ -68,6 +73,9 @@ elif name=='iptables':
             calls = [json.loads(line) for line in (root / 'calls.jsonl').read_text().splitlines()]
             rules = [c for c in calls if c[0] == 'iptables' and '-D' in c]
             self.assertEqual(len(rules), 7)
+            if version==2:
+                self.assertTrue(all('vxnip-unit-peer-1-peer' in c for c in rules if 'filter' in c))
+                self.assertFalse(any(c[0]=='tailscale' for c in calls))
             self.assertTrue(all('172.30.96.20/32' in c for c in rules))
             self.assertTrue(all('192.168.50.11/32' in c for c in rules))
             self.assertFalse(any(c[0] == 'iptables' and any(a in c for a in ('-A', '-I', '-P', '-F')) for c in calls))

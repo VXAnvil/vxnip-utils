@@ -14,7 +14,7 @@ def reconcile(plan, state, step):
     journal = json.loads((state / 'journal.json').read_text())
     if journal.get(step, {}).get('state') not in ('unknown', 'running'):
         raise ValueError('Only an uncertain step can be reconciled')
-    prefixes = {'prepare-worker-': 'worker', 'protect-worker-': 'protect', 'tailscale-worker-': 'tailscale-worker',
+    prefixes = {'prepare-worker-': 'worker', 'protect-worker-': 'protect', 'tailscale-worker-': 'tailscale-worker', 'network-worker-': 'mixed-worker',
                 'prepare-host-': 'prepare-host', 'gpu-worker-': 'gpu-worker', 'fetch-worker-': 'fetch-node'}
     prefix = next((prefix for prefix in prefixes if step.startswith(prefix)), None)
     if prefix:

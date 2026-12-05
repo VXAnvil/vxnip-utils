@@ -64,20 +64,21 @@ PY
 
 check_network() {
     python3 - "$1" "$2" "$MANAGER_IP" "$LAN_CIDR" "$DOCKER_CIDR" "$CP_IP" \
-        "$POD_CIDR" "$SERVICE_CIDR" "$WORKER_IP" "$WORKER_GATEWAY" <<'PY'
+        "$POD_CIDR" "$SERVICE_CIDR" "$WORKER_IP" "$WORKER_GATEWAY" "${NETWORK_MODE:-lan}" <<'PY'
 from ipaddress import IPv4Address, IPv4Network
 from itertools import combinations
 import json
 import subprocess
 import sys
 
-role, bridge, manager, lan, docker, cp, pod, service, worker, gateway = sys.argv[1:]
+role, bridge, manager, lan, docker, cp, pod, service, worker, gateway, mode = sys.argv[1:]
 manager, cp, gateway = map(IPv4Address, (manager, cp, gateway))
 worker = IPv4Address(worker) if worker else None
 networks = [IPv4Network(cidr) for cidr in (lan, docker, pod, service)]
 lan, docker, pod, service = networks
 private = [IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
-if any(not any(net.subnet_of(scope) for scope in private) for net in networks):
+if any(not any(net.subnet_of(scope) for scope in private) for net in (docker, pod, service)) or not any(
+        lan.subnet_of(scope) for scope in private + ([IPv4Network('100.64.0.0/10')] if mode == 'mixed' else [])):
     sys.exit("The LAN, Docker, Pod and Service networks must use private IPv4 ranges.")
 if any(a.overlaps(b) for a, b in combinations(networks, 2)):
     sys.exit("LAN, Docker, Pod and Service CIDRs overlap.")

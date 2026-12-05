@@ -23,12 +23,13 @@ import sys
 import tarfile
 import tempfile
 import time
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = Path('/var/lib/vxnip-manager')
 OWNER = 'vxnip.nvke.dev/manager-installation'
 # A vxnip-utils commit whose install-node.sh matches install-node.sh.sha256.
-NODE_INSTALLER = 'https://raw.githubusercontent.com/VXAnvil/vxnip-utils/ef49b53046fd8bd7491287c83595b2b7a1f23a1f/install-node.sh'
+NODE_INSTALLER = 'https://raw.githubusercontent.com/VXAnvil/vxnip-utils/417eaec9f68deac9c075a17dba16e7de6ec83aee/install-node.sh'
 SYSTEM_UNITS = Path('/etc/systemd/system')
 NETWORK_CONFIG = Path('/etc/vxnip/network')
 
@@ -235,7 +236,7 @@ def container_snapshot(names):
             'started': v['State']['StartedAt'], 'running': v['State']['Running']} for v in values}
 
 
-def fresh_host(address, compact=False):
+def fresh_host(address, compact=False, network_mode=None):
     if os.geteuid() != 0:
         raise ValueError('Run the manager installer with sudo bash.')
     if node.ubuntu_version() < (24, 4):
@@ -252,14 +253,15 @@ def fresh_host(address, compact=False):
     if not any(a.get('local') == address for i in assigned for a in i.get('addr_info', [])):
         raise ValueError('Manager address is not assigned to a local interface.')
     ip = ipaddress.IPv4Address(address)
-    if ip in ipaddress.IPv4Network('100.64.0.0/10'):
+    if network_mode == 'tailscale' or network_mode is None and ip in ipaddress.IPv4Network('100.64.0.0/10'):
         if not any(i['ifname'] == 'tailscale0' and any(a.get('local') == address for a in i.get('addr_info', [])) for i in assigned):
             raise ValueError('Use this machine authenticated tailscale0 address.')
         status = json.loads(command(['tailscale', 'status', '--json']).stdout)
         if status.get('BackendState') != 'Running' or address not in status.get('TailscaleIPs', []):
             raise ValueError('Sign in to Tailscale on this machine before installing.')
-    elif not ip.is_private or ip.is_loopback or ip.is_unspecified or ip.is_multicast:
-        raise ValueError('Use this machine LAN IPv4 address.')
+    elif not (ip.is_private or ip in ipaddress.IPv4Network('100.64.0.0/10')) or \
+            ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        raise ValueError('Use a locally assigned routable private IPv4 address.')
 
 
 class Manager:
@@ -379,6 +381,10 @@ class Manager:
     def bootstrap_management(self):
         profile = {'schema': 1, 'managerIP': self.state['address'],
                    'controlPlaneIP': self.state['networks']['cp'], 'podCIDR': self.state['networks']['pod']}
+        if self.state.get('networkMode'):
+            profile['networkMode'] = self.state['networkMode']
+        if self.state.get('networkMode') == 'mixed':
+            profile['podMTU'] = self.state['podMTU']
         node.save(self.path / 'network.json', profile)
         env = dict(self.env, VXNIP_BOOTSTRAP_TRANSPORT='agent', VXNIP_BOOTSTRAP_PROVIDER_DIR=str(ROOT),
                    VXNIP_AGENT_CONTROLLER_BINARY=str(self.path / 'vxnip-controller'),
@@ -389,6 +395,14 @@ class Manager:
             self.logged(['bash', str(ROOT / 'scripts/install-agent-manager.sh'), str(self.site),
                          str(self.path / 'vxnip-controller'), self.state['address']], env=env)
         else:
+            runtime = json.loads((ROOT / 'config/manager-install-runtime.json').read_text())
+            image = runtime.get('nvkeControllerImage')
+            if image:
+                if not re.fullmatch(r'ghcr.io/vxanvil/vxnip-utils-nvke-controller@sha256:[0-9a-f]{64}',image) or \
+                        not re.fullmatch(r'[0-9a-f]{40}',runtime.get('nvkeControllerRevision','')):
+                    raise ValueError('NVKE address runtime must have an immutable image and source revision')
+                env['VXNIP_NVKE_CONTROLLER_IMAGE'] = image
+                env['VXNIP_NVKE_CONTROLLER_REVISION'] = runtime['nvkeControllerRevision']
             self.logged(['bash', str(ROOT / 'scripts/init-nvke-management.sh'), str(self.bundle), str(self.site),
                          self.state['address'], self.state['lan'], self.state['name']], env=env, timeout=2400)
         node.save(self.path / 'management-receipt.json', {
@@ -518,12 +532,14 @@ test -z "$(ss -H -ltn 'sport = :22')"
         self.state['slots']['control-plane'] = {'host': host}; self.save()
 
     def verified_host(self, name):
+        self._observed_host = None
         host = json.loads(self.k('get', 'vxniphost', name, '--ignore-not-found', '-o', 'json') or 'null')
         if not host or host['spec'].get('connectionMode') != 'Agent' or host['spec'].get('sshTarget'):
             return None
         observed = host.get('status', {}).get('observedAt')
         if not observed or datetime.datetime.fromisoformat(observed.replace('Z', '+00:00')) < now() - datetime.timedelta(minutes=2):
             return None
+        self._observed_host = host
         return host if host.get('status', {}).get('discoveryReady') else None
 
     def create_cluster(self):
@@ -557,6 +573,10 @@ test -z "$(ss -H -ltn 'sport = :22')"
 
     def configure_ovn(self):
         mtu = int(json.loads(command(['ip', '-j', 'link', 'show', 'dev', self.state['interface']]).stdout)[0]['mtu']) - 100
+        if self.state.get('networkMode') == 'mixed':
+            if mtu < self.state['podMTU']:
+                raise ValueError('Manager route MTU cannot carry the selected Pod MTU; preserve state and inspect the network.')
+            mtu = self.state['podMTU']
         self.logged(['bash', str(ROOT / 'scripts/configure-nvke-baremetal-ovn.sh'), '--apply',
                      str(self.path / 'workload.kubeconfig'), 'https://' + self.state['networks']['cp'] + ':6443'],
                     env=dict(self.env, OVN_MTU=str(mtu)))
@@ -566,11 +586,19 @@ test -z "$(ss -H -ltn 'sport = :22')"
         return any('node-role.kubernetes.io/control-plane' in n['metadata'].get('labels', {}) and
                    any(c['type'] == 'Ready' and c['status'] == 'True' for c in n['status'].get('conditions', [])) for n in nodes)
 
-    def network_peer(self, index, address):
+    def network_peer(self, index, address, rule_version=None):
         path = self.path / ('peer-' + str(index) + '.env')
         values = {'CLUSTER': self.state['name'] + '-peer-' + str(index), 'CP_IP': self.state['networks']['cp'],
                   'MANAGER_IP': self.state['address'], 'WORKER_IP': address, 'TRANSPORT': 'agent'}
-        if ipaddress.IPv4Address(self.state['address']) in ipaddress.IPv4Network('100.64.0.0/10'):
+        slot = 'worker-' + str(index) if index else 'control-plane'
+        version = rule_version or self.state['slots'].get(slot, {}).get('networkRulesVersion') or self.state.get('networkRulesVersion')
+        if version:
+            values['NETWORK_RULES_VERSION'] = str(version)
+        mode = self.state.get('networkMode') or ('tailscale' if ipaddress.IPv4Address(
+            self.state['address']) in ipaddress.IPv4Network('100.64.0.0/10') else 'lan')
+        if self.state.get('networkMode'):
+            values['NETWORK_MODE'] = mode
+        if mode == 'tailscale':
             values['NETWORK_MODE'] = 'tailscale'
             if index == 0:
                 if 'tailscaleCPRouteOwned' not in self.state:
@@ -609,6 +637,23 @@ test -z "$(ss -H -ltn 'sport = :22')"
             else:
                 host_name = record['host']
             host = self.verified_host(host_name)
+            if record.get('host'):
+                raw_host = host or getattr(self,'_observed_host',None)
+                active_recovery = self.state.get('addressRecoveries',{}).get(slot,{}).get('phase') not in (None,'complete')
+                if raw_host and (active_recovery or raw_host.get('status',{}).get('reportedNodeIP') not in (None,raw_host['spec'].get('nodeIP'))):
+                    pending = self.state.setdefault('addressPendingSlots',{})
+                    if pending.get(slot) != raw_host['status'].get('reportedNodeIP'):
+                        pending[slot] = raw_host['status'].get('reportedNodeIP'); self.save()
+                    recovery = module('manager_address_recovery', ROOT/'scripts/manager-address-recovery.py')
+                    runtime = SimpleNamespace(command=command, NETWORK_CONFIG=NETWORK_CONFIG, SYSTEM_UNITS=SYSTEM_UNITS)
+                    coordinator = recovery.Recovery(self,raw_host,index,node,runtime)
+                    try:
+                        handled = coordinator.step()
+                    except (RuntimeError,ValueError) as error:
+                        coordinator.message(str(error))
+                        continue
+                    if handled: continue
+                if self.state.get('addressPendingSlots',{}).pop(slot,None) is not None: self.save()
             if host is None:
                 continue
             if any(r.get('host') == host_name for name, r in self.state['slots'].items() if name != slot):
@@ -686,12 +731,19 @@ test -z "$(ss -H -ltn 'sport = :22')"
         result = {'manager': self.state['address'], 'cluster': self.state['cluster'], 'steps': self.state['steps'],
                   'expectedWorkers': expected, 'slots': {k: {'host': v.get('host'), 'expires': v.get('expires'), 'disabled': v.get('disabled', False)} for k, v in self.state['slots'].items()},
                   'lifecycle': self.state.get('lifecycle', {}), 'reconcilePaused': self.state.get('reconcilePaused', False),
+                  'addressRecoveries': {slot:{k:v for k,v in record.items() if k in ('id','fromIP','toIP','phase','completedAt')}
+                                        for slot,record in self.state.get('addressRecoveries',{}).items()},
+                  'addressRecoveryMessages': self.state.get('addressRecoveryMessages',{}),
+                  'addressPendingSlots': self.state.get('addressPendingSlots',{}),
                   'workloadKubeconfig': str(self.path / 'workload.kubeconfig')}
         if (self.path / 'workload.kubeconfig').exists() and not self.state.get('lifecycle', {}).get('cp'):
             nodes = json.loads(self.w('get', 'nodes', '-o', 'json'))['items']
             result['nodes'] = [{'name': n['metadata']['name'], 'uid': n['metadata']['uid'], 'providerID': n['spec'].get('providerID'),
                                'ready': any(c['type'] == 'Ready' and c['status'] == 'True' for c in n['status'].get('conditions', []))} for n in nodes]
-            result['ready'] = len(nodes) == expected + 1 and all(n['ready'] for n in result['nodes'])
+            pending = any(not self.state['slots'].get(slot,{}).get('disabled') for slot in result['addressPendingSlots']) or any(
+                r['phase'] not in ('complete','cancelled') and not self.state['slots'].get(slot,{}).get('disabled')
+                for slot,r in self.state.get('addressRecoveries',{}).items())
+            result['ready'] = not pending and len(nodes) == expected + 1 and all(n['ready'] for n in result['nodes'])
         else:
             result['ready'] = False
         return result
@@ -739,7 +791,9 @@ WantedBy=multi-user.target
         self.phase('controller', 'Installing the pinned Agent controller', self.controller, replay_safe=True)
         self.phase('management', 'Starting the manager without SSH', self.bootstrap_management, completed=self.management_complete)
         self.phase('cp-runtime', 'Creating the local workload CP', self.docker_cp, replay_safe=True)
-        if ipaddress.IPv4Address(self.state['address']) in ipaddress.IPv4Network('100.64.0.0/10'):
+        mode = self.state.get('networkMode') or ('tailscale' if ipaddress.IPv4Address(
+            self.state['address']) in ipaddress.IPv4Network('100.64.0.0/10') else 'lan')
+        if mode == 'tailscale':
             self.phase('cp-network', 'Advertising the workload CP route through Tailscale', lambda: self.network_peer(0, ''), replay_safe=True)
             print('Tailscale: approve ' + self.state['networks']['cp'] + '/32 for this manager in the admin console before installing workers.', flush=True)
         self.phase('cp-agent', 'Enrolling the CP Agent', self.enroll_cp, replay_safe=True)
@@ -757,6 +811,10 @@ WantedBy=multi-user.target
         print("Worker installation command: curl --proto '=https' --proto-redir '=https' -fsSL " + NODE_INSTALLER +
               " -o install-node.sh && echo '" + expected + "  install-node.sh' | sha256sum -c - && sudo bash install-node.sh", flush=True)
         print('Manager address: https://' + self.state['address'] + ':19443', flush=True)
+        if self.state.get('networkMode') == 'mixed':
+            print('Mixed network: users provide routes/firewall access between all selected node addresses and to ' +
+                  self.state['networks']['cp'] + ':6443 (workload API) and ' + self.state['address'] +
+                  ':30441 (SPIRE). No VPN preferences or user routes are changed.', flush=True)
         for slot, record in self.state['slots'].items():
             if slot != 'control-plane' and record.get('code'):
                 print(slot + ' invitation: ' + record['code'], flush=True)
@@ -777,7 +835,10 @@ def initialize(args):
             archive_completed_site(Manager(path))
             node.secure_directory(path)
         elif (args.address and args.address != old['address']) or (args.cluster and args.cluster != old['cluster']) or \
-                (args.workers is not None and args.workers != old['workers']) or (args.profile and args.profile != old.get('profile', 'standard')):
+                (args.workers is not None and args.workers != old['workers']) or (args.profile and args.profile != old.get('profile', 'standard')) or \
+                (getattr(args, 'network_mode', None) and args.network_mode != old.get('networkMode',
+                    'tailscale' if ipaddress.IPv4Address(old['address']) in ipaddress.IPv4Network('100.64.0.0/10') else 'lan')) or \
+                (getattr(args, 'pod_mtu', None) is not None and args.pod_mtu != old.get('podMTU')):
             raise ValueError('Arguments do not match the existing installation; the cluster is unchanged.')
         else:
             return path
@@ -785,7 +846,10 @@ def initialize(args):
     address = args.address or route['prefsrc']
     memory = int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemTotal:'))) * 1024
     profile = args.profile or ('standard' if memory >= 15*1024**3 and shutil.disk_usage(BASE).free >= 40*1024**3 else 'compact')
-    fresh_host(address, compact=profile == 'compact')
+    network_mode = getattr(args, 'network_mode', None) or 'mixed'
+    if getattr(args, 'pod_mtu', None) is not None and (network_mode != 'mixed' or not 576 <= args.pod_mtu <= 8900):
+        raise ValueError('--pod-mtu requires mixed mode and an IPv4 Pod MTU between 576 and 8900.')
+    fresh_host(address, compact=profile == 'compact', network_mode=network_mode)
     # A fresh Ubuntu host has no Docker executable yet. Inspect existing
     # containers only when Docker is installed; dependencies installs it later.
     # An installed but unavailable daemon is an error, not an empty host.
@@ -803,8 +867,11 @@ def initialize(args):
     data = {'schema': 1, 'name': args.name, 'cluster': args.cluster or args.name.replace('vxnip-', 'vxnip-w-', 1),
             'address': address, 'interface': interface['ifname'], 'lan': lan, 'arch': node.architecture(),
             'installationID': secrets.token_hex(16), 'workers': args.workers or 1, 'slots': {}, 'steps': {},
-            'profile': profile, 'protectedContainers': protected, 'gpuWorkers': args.gpu_workers is not False,
+            'profile': profile, 'networkMode': network_mode, 'networkRulesVersion': 2,
+            'protectedContainers': protected, 'gpuWorkers': args.gpu_workers is not False,
             'siteState': str(path / 'site'), 'networks': choose_networks(routes), 'machineID': node.machine_identity()}
+    if network_mode == 'mixed':
+        data['podMTU'] = getattr(args, 'pod_mtu', None) or 1180
     node.save(path / 'state.json', data)
     return path
 
@@ -863,6 +930,9 @@ def main():
     parser.add_argument('--workers', type=int)
     parser.add_argument('--profile', choices=['standard', 'compact'])
     parser.add_argument('--preserve-container', action='append', default=[])
+    parser.add_argument('--network-mode', choices=['lan', 'tailscale', 'mixed'],
+                        help='New sites default to mixed (user-provided routes/VPN); lan/tailscale opt in to scoped route setup')
+    parser.add_argument('--pod-mtu', type=int, help='New mixed sites: OVN Pod MTU (default 1180); every path needs 100 bytes more')
     parser.add_argument('--gpu-workers', dest='gpu_workers', action='store_true', default=None, help='Automatically expose detected GPU Workers (default for new sites)')
     parser.add_argument('--no-gpu-workers', dest='gpu_workers', action='store_false', help='Disable automatic GPU device-plugin installation')
     parser.add_argument('--existing-state', type=Path)

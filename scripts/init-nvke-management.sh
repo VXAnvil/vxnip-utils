@@ -140,6 +140,17 @@ if [[ -f $bundle/image-ids ]]; then
     done
 fi
 kind load docker-image "$controller_image" "$profile_image" --name "$site"
+# New Agent sites can use the digest-pinned, matching address observer. The
+# verified native bundle still supplies the unchanged charts/profiles/tools.
+if [[ -n ${VXNIP_NVKE_CONTROLLER_IMAGE:-} ]]; then
+    [[ $transport == agent && $VXNIP_NVKE_CONTROLLER_IMAGE =~ ^ghcr.io/vxanvil/vxnip-utils-nvke-controller@sha256:[a-f0-9]{64}$ ]]
+    [[ ${VXNIP_NVKE_CONTROLLER_REVISION:-} =~ ^[a-f0-9]{40}$ ]]
+    docker pull "$VXNIP_NVKE_CONTROLLER_IMAGE"
+    [[ $(docker image inspect "$VXNIP_NVKE_CONTROLLER_IMAGE" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}') == "$VXNIP_NVKE_CONTROLLER_REVISION" ]]
+    controller_image="vxnip-nvke-address:$VXNIP_NVKE_CONTROLLER_REVISION"
+    docker tag "$VXNIP_NVKE_CONTROLLER_IMAGE" "$controller_image"
+    kind load docker-image "$controller_image" --name "$site"
+fi
 kubectl wait --for=condition=Ready "node/$site-control-plane" --timeout=120s
 clusterctl init --kubeconfig "$KUBECONFIG" --core cluster-api:v1.13.6 \
     --bootstrap kubeadm:v1.13.6 --control-plane kubeadm:v1.13.6
@@ -174,6 +185,7 @@ kubectl apply -f "$repo/config/crd"
 kubectl apply -f "$repo/config/crd/nvke"
 kubectl apply -f "$repo/config/rbac/capi.yaml"
 kubectl apply -f "$repo/config/rbac/nvke.yaml"
+kubectl apply -f "$repo/config/rbac/address-observer.yaml"
 kubectl -n nvke-controller rollout status deployment/nvke-controller --timeout=180s
 
 install -d -m 0700 "$state/bin"

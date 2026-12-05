@@ -1,5 +1,7 @@
 {
   "schema": 1,
-  "controllerImage": "ghcr.io/vxanvil/cluster-api-provider-vxnip@sha256:eea44bde80dea3da9e4e925fd5eda57dbc0b79648042c2e6f75f9811e15df0e2",
-  "controllerRevision": "372c02bb71c7b3b540b784fd7928321d6800cb12"
+  "controllerImage": "ghcr.io/vxanvil/cluster-api-provider-vxnip@sha256:ac422b8d5ddd85240f134651b2e79901e287be6eb3cd024f900114209278b9d7",
+  "controllerRevision": "2bb7810eb115a41133df82afb362a342033048ae",
+  "nvkeControllerImage": "ghcr.io/vxanvil/vxnip-utils-nvke-controller@sha256:d5287783acba5b36dbb333da3f9087fffa6560fb36b6b465ae2ff308b850f936",
+  "nvkeControllerRevision": "06178f20f0dcf3d3ab28cd4105d215e7d3276bf9"
 }

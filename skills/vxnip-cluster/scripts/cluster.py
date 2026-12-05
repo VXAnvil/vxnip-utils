@@ -194,7 +194,7 @@ def node_info(config, facts, role, mode='create', network_mode='lan', artifact_m
     private = [ipaddress.ip_network(cidr) for cidr in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')]
     is_tail = ipaddress.ip_address(address) in ipaddress.ip_network('100.64.0.0/10')
     if len(interfaces) != 1 or not (any(ipaddress.ip_address(address) in n for n in private) or
-                                                   network_mode == 'tailscale' and role == 'worker' and is_tail):
+                                                   is_tail and (network_mode == 'mixed' or network_mode == 'tailscale' and role == 'worker')):
         raise ValueError(role + ': select a locally assigned private/Tailscale address appropriate for its role')
     if network_mode == 'tailscale' and role == 'worker' and not any(
             iface['ifname'] == 'tailscale0' and any(a.get('local') == address for a in iface.get('addr_info', [])) for iface in facts['addresses']):
@@ -269,8 +269,8 @@ def make_plan(config, get_facts=None):
         raise ValueError('Unknown connection configuration fields')
     egress_targets = egress_probe.targets(config.get('egress'))
     mode, network_mode = config.get('mode', 'create'), config.get('network_mode', 'lan')
-    if mode not in ('create', 'existing') or network_mode not in ('lan', 'tailscale'):
-        raise ValueError('Use mode create/existing and network_mode lan/tailscale')
+    if mode not in ('create', 'existing') or network_mode not in ('lan', 'tailscale', 'mixed'):
+        raise ValueError('Use mode create/existing and network_mode lan/tailscale/mixed')
     artifact_mode = config.get('artifact_mode', 'release')
     if artifact_mode not in ('release', 'source'):
         raise ValueError('Use artifact_mode release or explicit developer source mode')
@@ -317,7 +317,7 @@ def make_plan(config, get_facts=None):
         raise ValueError('Node addresses must be unique')
     lan = ipaddress.ip_network(manager['subnet'])
     if network_mode == 'lan' and any(ipaddress.ip_address(n['address']) not in lan or n['subnet'] != str(lan) for n in workers):
-        raise ValueError('LAN mode requires the same directly connected LAN; use Tailscale mode for remote workers')
+        raise ValueError('LAN mode requires the same directly connected LAN; use mixed with user-provided routes or explicit Tailscale mode')
     if mode == 'existing':
         existing = config.get('existing', {})
         required = ('management_kubeconfig', 'workload_kubeconfig', 'api', 'cluster', 'spire_address')
@@ -366,6 +366,9 @@ def make_plan(config, get_facts=None):
             if network_mode == 'tailscale':
                 changes += ['Merge API/SPIRE route advertisements without SNAT; accept routes on workers',
                             'Require externally approved tailnet routes/grants; derive OVN MTU from all peer routes']
+            elif network_mode == 'mixed':
+                changes += ['Preserve user-provided LAN/VPN/subnet-router routes and Tailscale preferences on every host',
+                            'Require reachable workload API/SPIRE endpoints; verify actual route MTUs and final bidirectional Pod traffic']
             else:
                 changes.append('Retain the planned API /32 route across NVKE network reconfiguration')
         else:
@@ -580,6 +583,9 @@ def apply(plan, state):
         if plan.get('network_mode') == 'tailscale':
             for i, worker in enumerate(plan['workers']):
                 run_step(state, f'tailscale-worker-{i}', lambda worker=worker: phase(worker, plan, 'tailscale-worker', log))
+        elif plan.get('network_mode') == 'mixed':
+            for i, worker in enumerate(plan['workers']):
+                run_step(state, f'network-worker-{i}', lambda worker=worker: phase(worker, plan, 'mixed-worker', log))
         for i, worker in enumerate(plan['workers']):
             if plan.get('artifact_mode', 'release') == 'release':
                 # Download on the target: never relay a large node archive via the caller/DERP.
