@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = Path('/var/lib/vxnip-manager')
 OWNER = 'vxnip.nvke.dev/manager-installation'
 # A vxnip-utils commit whose install-node.sh matches install-node.sh.sha256.
-NODE_INSTALLER = 'https://raw.githubusercontent.com/VXAnvil/vxnip-utils/318e712ed282fd22c6c75224b962e79d1e097fbb/install-node.sh'
+NODE_INSTALLER = 'https://raw.githubusercontent.com/VXAnvil/vxnip-utils/26319cb3f9d952418ff54643337d17c0dda4be4f/install-node.sh'
 
 
 def module(name, path):
@@ -586,6 +586,8 @@ WantedBy=multi-user.target
         self.phase('controller', 'Installing the pinned Agent controller', self.controller, replay_safe=True)
         self.phase('management', 'Starting the manager without SSH', self.bootstrap_management, completed=self.management_complete)
         self.phase('cp-runtime', 'Creating the local workload CP', self.docker_cp, replay_safe=True)
+        if ipaddress.IPv4Address(self.state['address']) in ipaddress.IPv4Network('100.64.0.0/10'):
+            self.phase('cp-network', 'Advertising the workload CP route through Tailscale', lambda: self.network_peer(0, ''), replay_safe=True)
         self.phase('cp-agent', 'Enrolling the CP Agent', self.enroll_cp, replay_safe=True)
         self.phase('cluster', 'Creating the workload control plane', self.create_cluster, replay_safe=True)
         self.wait('Checking workload CP health', self.cp_ready)
