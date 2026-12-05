@@ -77,13 +77,13 @@ def run(args):
     return subprocess.check_output(args, text=True, stderr=subprocess.PIPE, timeout=15).strip()
 
 
-def route(profile, call=None, check=False):
+def route(profile, call=None, check=False, source=None):
     call = call or run
     manager, cp = profile['managerIP'], profile['controlPlaneIP']
     mode = network_mode(profile)
     if mode == 'mixed':
-        routed_path(manager, call)
-        routed_path(cp, call)
+        routed_path(manager, call, source)
+        routed_path(cp, call, source)
         return  # Routing belongs to the user, including VPN/subnet-router paths.
     path = json.loads(call(['ip', '-j', '-4', 'route', 'get', manager]))
     if mode == 'tailscale':
@@ -142,13 +142,13 @@ def egress(profile, call=run):
             call(['iptables', '-w', '5', '-I', 'DOCKER-USER', '1', *rule])
 
 
-def prepare(source, manager_ip):
+def prepare(source, manager_ip, node_ip=None):
     profile = validate(json.loads(source.read_text()))
     if profile['managerIP'] != manager_ip:
         raise ValueError('Site profile differs from the authenticated manager address')
     if PROFILE.exists() and json.loads(PROFILE.read_text()) != profile:
         raise ValueError('Existing local site profile differs; original state was retained')
-    route(profile)
+    route(profile, source=node_ip)
     PROFILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     PROFILE.write_text(json.dumps(profile, sort_keys=True)); PROFILE.chmod(0o600)
     shutil.copyfile(__file__, PROGRAM); PROGRAM.chmod(0o755)
@@ -189,20 +189,22 @@ def main():
             prefs = json.loads(run(['tailscale', 'debug', 'prefs']))
             if not prefs.get('RouteAll'):
                 run(['tailscale', 'set', '--accept-routes=true'])
-        route(profile, check=True)
+        route(profile, check=True, source=args.node_ip)
         if network_mode(profile) == 'mixed':
             budget = check_mixed_paths(profile, source=args.node_ip)
             print('User-provided API/SPIRE paths reachable; OVN Pod MTU budget: ' + str(budget) +
                   '. TCP preflight does not prove UDP/Pod connectivity.', flush=True)
         return
     if args.action == 'prepare':
-        prepare(args.profile, args.manager_ip)
+        prepare(args.profile, args.manager_ip, args.node_ip)
         return
     profile = validate(json.loads(PROFILE.read_text()))
     last_error = None
     while True:
         try:
-            route(profile); egress(profile); last_error = None
+            config = Path('/etc/vxnip-agent/config.json')
+            source = json.loads(config.read_text()).get('nodeIP') if network_mode(profile)=='mixed' and config.is_file() else None
+            route(profile,source=source); egress(profile); last_error = None
         except (ValueError, subprocess.CalledProcessError) as error:
             message = str(error) if isinstance(error, ValueError) else 'Waiting for local networking'
             if message != last_error:

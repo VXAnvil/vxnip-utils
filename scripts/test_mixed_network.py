@@ -53,6 +53,7 @@ class MixedNetworkTests(unittest.TestCase):
         self.assertEqual(mtu, 1180)
         self.assertEqual(connect.call_args_list[0].args, (('10.10.1.10',30441),))
         self.assertEqual(connect.call_args_list[1].kwargs['source_address'], ('10.20.1.20',0))
+        self.assertTrue(all(c[-2:]==['from','10.20.1.20'] for c in self.calls if c[:5]==['ip','-j','-4','route','get']))
         self.assertTrue(all(c[0] == 'ip' for c in self.calls))
 
     def test_blocked_path_gives_network_action_without_changing_routes(self):

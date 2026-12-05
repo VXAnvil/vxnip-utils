@@ -540,7 +540,7 @@ class Installer:
         if profile.exists():
             manager = socket.gethostbyname(urlsplit(self.server).hostname)
             self.run_command(['python3', str(self.tree / 'scripts/node-network.py'), 'prepare',
-                              '--profile', str(profile), '--manager-ip', manager])
+                              '--profile', str(profile), '--manager-ip', manager, '--node-ip', self.node_ip])
         if self.reuse_prepared:
             return
         swaps = []
