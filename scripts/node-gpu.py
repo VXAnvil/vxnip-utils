@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import time
 from urllib.request import urlopen
 
 TOOLKIT_VERSION = '1.20.2-1'
@@ -223,10 +224,20 @@ exec /usr/bin/nvidia-container-runtime "$@"
             if current != GPU_CONFIG:
                 self.atomic_file(RUNTIME_CONFIG, GPU_CONFIG.encode(), 0o644)
             self.run_command(['systemctl', 'restart', 'vxnip-nvke-containerd.service'])
-            result = self.query(['crictl', '--config=/dev/null', '--runtime-endpoint', 'unix:///run/vxnip-nvke-containerd/containerd.sock', '--timeout', '10s', 'info'], check=True)
-            info = json.loads(result.stdout)
-            if not any(c['type'] == 'RuntimeReady' and c['status'] is True for c in info['status']['conditions']):
-                raise RuntimeError('The isolated GPU container runtime is not Ready; inspect the private log.')
+            deadline = time.monotonic() + 60
+            while True:
+                result = self.query(['crictl', '--config=/dev/null', '--runtime-endpoint', 'unix:///run/vxnip-nvke-containerd/containerd.sock', '--timeout', '2s', 'info'])
+                try:
+                    info = json.loads(result.stdout) if result.returncode == 0 else {}
+                    ready = any(c.get('type') == 'RuntimeReady' and c.get('status') is True
+                                for c in info.get('status', {}).get('conditions', []))
+                except (ValueError, TypeError, AttributeError):
+                    ready = False
+                if ready:
+                    break
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('The isolated GPU container runtime is not Ready after 60s; inspect ' + str(self.root / 'gpu-probe.log'))
+                time.sleep(1)
             self.save(runtimePhase='ready')
 
     def validate_prepared_runtime(self, check_binaries=True):
