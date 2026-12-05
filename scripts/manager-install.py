@@ -588,6 +588,7 @@ WantedBy=multi-user.target
         self.phase('cp-runtime', 'Creating the local workload CP', self.docker_cp, replay_safe=True)
         if ipaddress.IPv4Address(self.state['address']) in ipaddress.IPv4Network('100.64.0.0/10'):
             self.phase('cp-network', 'Advertising the workload CP route through Tailscale', lambda: self.network_peer(0, ''), replay_safe=True)
+            print('Tailscale: approve ' + self.state['networks']['cp'] + '/32 for this manager in the admin console before installing workers.', flush=True)
         self.phase('cp-agent', 'Enrolling the CP Agent', self.enroll_cp, replay_safe=True)
         self.phase('cluster', 'Creating the workload control plane', self.create_cluster, replay_safe=True)
         self.wait('Checking workload CP health', self.cp_ready)
