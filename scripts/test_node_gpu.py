@@ -180,7 +180,7 @@ class GPUTests(unittest.TestCase):
         unit.write_text('ExecStart=/opt/vxnip/runtime/bin/containerd --config /etc/vxnip-nvke/containerd.toml --address /run/vxnip-nvke-containerd/containerd.sock --root /var/lib/vxnip-nvke-containerd --state /run/vxnip-nvke-containerd/state\n')
         self.value.own_file = Mock()
         self.value.atomic_file = Mock(side_effect=lambda path, data, mode: path.write_bytes(data))
-        self.value.query = Mock(return_value=SimpleNamespace(stdout=json.dumps({'status': {'conditions': [{'type': 'RuntimeReady', 'status': ready}]}})))
+        self.value.query = Mock(return_value=SimpleNamespace(returncode=0, stdout=json.dumps({'status': {'conditions': [{'type': 'RuntimeReady', 'status': ready}]}})))
         return config, unit
 
     def test_only_fresh_isolated_runtime_is_reconfigured_and_restarted(self):
@@ -194,6 +194,23 @@ class GPUTests(unittest.TestCase):
         self.assertIn(b'NVIDIA_CTK_CONFIG_FILE_PATH=', wrapper)
         self.assertEqual(self.value.state['runtimePhase'], 'ready')
 
+    def test_cri_retries_until_socket_and_runtime_are_ready(self):
+        config, unit = self.runtime_fixture()
+        ready = self.value.query.return_value
+        self.value.query.side_effect = [
+            SimpleNamespace(returncode=1, stdout=''),
+            SimpleNamespace(returncode=0, stdout=json.dumps({'status': {'conditions': [{'type': 'RuntimeReady', 'status': False}]}})),
+            ready,
+        ]
+        with patch.object(gpu, 'RUNTIME_CONFIG', config), patch.object(gpu, 'RUNTIME_UNIT', unit), \
+             patch.object(gpu.Path, 'lstat', return_value=SimpleNamespace(st_uid=0, st_mode=0o100644)), \
+             patch.object(gpu.time, 'monotonic', return_value=0), patch.object(gpu.time, 'sleep') as sleep:
+            self.value.configure_fresh_runtime()
+        self.assertEqual(self.value.query.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+        self.run.assert_called_once_with(['systemctl', 'restart', 'vxnip-nvke-containerd.service'])
+        self.assertEqual(self.value.state['runtimePhase'], 'ready')
+
     def test_foreign_config_is_not_overwritten_or_restarted(self):
         config, unit = self.runtime_fixture(); config.write_text('foreign config')
         with patch.object(gpu, 'RUNTIME_CONFIG', config), patch.object(gpu, 'RUNTIME_UNIT', unit), \
@@ -205,9 +222,12 @@ class GPUTests(unittest.TestCase):
     def test_cri_not_ready_does_not_complete_gpu_runtime(self):
         config, unit = self.runtime_fixture(ready=False)
         with patch.object(gpu, 'RUNTIME_CONFIG', config), patch.object(gpu, 'RUNTIME_UNIT', unit), \
-             patch.object(gpu.Path, 'lstat', return_value=SimpleNamespace(st_uid=0, st_mode=0o100644)):
+             patch.object(gpu.Path, 'lstat', return_value=SimpleNamespace(st_uid=0, st_mode=0o100644)), \
+             patch.object(gpu.time, 'monotonic', side_effect=[0, 59, 60]), patch.object(gpu.time, 'sleep') as sleep:
             with self.assertRaisesRegex(RuntimeError, 'not Ready'):
                 self.value.configure_fresh_runtime()
+        self.assertEqual(self.value.query.call_count, 2)
+        sleep.assert_called_once_with(1)
         self.assertEqual(self.value.state['runtimePhase'], 'configuring')
 
     def test_resume_service_contains_no_invitation_and_only_starts_after_reboot(self):
