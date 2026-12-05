@@ -2,7 +2,6 @@
 """Ordered, resumable removal for locally installed Agent management sites."""
 import argparse
 import base64
-import fcntl
 import hashlib
 import importlib.util
 import json
@@ -151,9 +150,7 @@ class Removal:
             self.m.k('replace', '-f', '-', data=json.dumps(secret))
 
     def peer_cleanup(self, slot):
-        index = int(slot.split('-')[1]); path = self.m.path / ('peer-' + str(index) + '.env')
-        if path.exists():
-            self.m.logged(['bash', str(ROOT / 'scripts/configure-vxnip-manager-network.sh'), '--remove', str(path)])
+        install.archive_peer_network(self.m, int(slot.split('-')[1]))
 
     def worker(self, slot):
         lifecycle = self.m.state.setdefault('lifecycle', {}).setdefault('workers', {})
@@ -249,9 +246,7 @@ class Removal:
             if saved and self.docker(kind, saved['name']):
                 args = ['docker', 'rm', '-f', saved['name']] if kind == 'container' else ['docker', kind, 'rm', saved['name']]
                 install.command(args)
-        layout = self.m.path / 'peer-0.env'
-        if layout.exists():
-            self.m.logged(['bash', str(ROOT / 'scripts/configure-vxnip-manager-network.sh'), '--remove', str(layout)])
+        install.archive_peer_network(self.m, 0)
         self.mark(record, phase='complete')
         print('✅ Workload cluster and CP removed; NVKE management cluster is preserved.', flush=True)
 
@@ -266,6 +261,32 @@ class Removal:
         if value['Config']['Labels'].get('io.x-k8s.kind.role') != 'control-plane':
             raise ValueError('Management container identity mismatch.')
         return value['Id']
+
+    def require_retired_workers(self, hosts):
+        # Keep the gateway alive until node owners have finished the local
+        # --retire command. Deleting it first would strand their credentials.
+        pending = []
+        current = {h['metadata']['name']: h for h in hosts}
+        for record in self.m.state.get('lifecycle', {}).get('workers', {}).values():
+            snapshot = record.get('host')
+            if not snapshot:
+                continue
+            found = current.get(snapshot['host'])
+            if not found or found['metadata']['uid'] != snapshot['uid'] or found['spec']['machineID'] != snapshot['machineID']:
+                raise ValueError('Worker identity changed after departure; manager is preserved.')
+        for host in hosts:
+            if host['metadata']['name'] == self.m.state['cpHost'] or host['spec'].get('connectionMode') != 'Agent':
+                continue
+            machine = host['spec']['machineID']
+            if not re.fullmatch('[a-f0-9]{64}', machine):
+                raise ValueError('Invalid worker identity; manager is preserved.')
+            identity = json.loads(self.m.k('get', 'secret', 'vxnip-agent-' + machine[:32], '--ignore-not-found', '-o', 'json') or 'null')
+            if host['metadata'].get('annotations', {}).get('vxnip.nvke.dev/agent-retired') != 'true' or not identity or \
+                    decoded(identity, 'machineID') != machine or any(decoded(identity, k) != 'true' for k in ('retired', 'revoked')):
+                pending.append(host['metadata']['name'])
+        if pending:
+            raise RuntimeError('Workers have left, but their local Agent connections still need retirement: ' + ', '.join(pending) +
+                               '. On each node run sudo bash install-node.sh --retire and wait for success, then rerun this manager removal. The gateway remains online.')
 
     def manager(self):
         lifecycle = self.m.state.setdefault('lifecycle', {})
@@ -289,6 +310,7 @@ class Removal:
             hosts = json.loads(self.m.k('get', 'vxniphosts', '-o', 'json'))['items']
             if any(h.get('status', {}).get('claim') for h in hosts):
                 raise ValueError('Active node allocations remain; manager was not deleted.')
+            self.require_retired_workers(hosts)
             tasks = json.loads(self.m.k('get', 'secrets', '-l', 'vxnip.nvke.dev/agent-host', '-o', 'json'))['items']
             if any(decoded(t, 'phase') in ('Pending', 'Running') for t in tasks):
                 raise ValueError('Unfinished Agent tasks remain; manager is preserved.')
@@ -326,6 +348,7 @@ def execute(manager, action, slot='worker-1', timeout=900, yes=False, dry_run=Fa
         print('Release all workers, then delete workload cluster ' + plan['cluster'] + ', its CP container and etcd data.', flush=True)
         if action == 'manager':
             print('Then delete NVKE management cluster ' + plan['site'] + '.', flush=True)
+            print('Each released Worker must first finish sudo bash install-node.sh --retire locally; the gateway stays online until then.', flush=True)
         else:
             print('NVKE management cluster is preserved.', flush=True)
     print('Preserve GPU drivers, shared Docker/containerd, node Agent and isolated runtime, unrelated containers and installation cache.', flush=True)
@@ -358,6 +381,7 @@ def execute(manager, action, slot='worker-1', timeout=900, yes=False, dry_run=Fa
             removal.cp()
         else:
             removal.manager()
+            install.archive_completed_site(manager)
 
 
 def main():
@@ -373,20 +397,19 @@ def main():
         parser.error('cp/manager do not accept a worker slot; use --state to select the management site.')
     if os.geteuid() != 0:
         parser.error('Run sudo bash uninstall.sh.')
-    if not (args.state / 'state.json').is_file():
-        raise ValueError('Manager installation record not found. Run on A, or select its original directory with --state.')
-    install.node.secure_directory(args.state)
     os.umask(0o077)
-    with (args.state / 'manager.lock').open('a') as lock:
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB); break
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    raise ValueError('Another manager command is running. Retry the original command shortly.') from None
-                time.sleep(1)
-        execute(install.Manager(args.state), args.action, args.slot or 'worker-1', args.timeout, args.yes, args.dry_run)
+    with install.manager_lock(args.state, timeout=30):
+        if not (args.state / 'state.json').is_file():
+            archive = install.completed_archive(args.state) if args.action == 'manager' else None
+            if archive:
+                print('NVKE management cluster is already removed. Private receipt: ' + str(archive), flush=True)
+                return
+            raise ValueError('No active manager installation at this path. Completed removals are archived in its parent .retired directory.')
+        install.node.secure_directory(args.state)
+        with install.legacy_manager_lock(args.state, create=True) as legacy:
+            manager = install.Manager(args.state)
+            manager._legacy_lock_held = legacy is not None
+            execute(manager, args.action, args.slot or 'worker-1', args.timeout, args.yes, args.dry_run)
 
 
 if __name__ == '__main__':

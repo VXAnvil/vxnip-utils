@@ -14,6 +14,8 @@ The manager OS check accepts Ubuntu 24.04 and newer without an upper version lim
 
 For machines in one tailnet, use the manager's locally assigned Tailscale IPv4 address. The installer checks that it belongs to an authenticated `tailscale0`, advertises the workload CP host route while preserving existing advertisements, and lets workers accept the approved route. If the tailnet requires subnet-route approval, approve the printed CP `/32` in its admin console and rerun the same worker installer. SSH between manager and workers is not required. CP teardown withdraws only the route created by that installation.
 
+For a fresh installation after retirement, remove the workload CP on A, finish `install-node.sh --retire` locally on each released Worker, then remove the manager. Completed manager state and peer recovery files are archived automatically; the original installation commands can create a new site with new invitations. Models in independent host directories, GPU software and shared runtimes are preserved. See [retirement and reinstallation](docs/agent-enrollment.md#retire-and-install-again).
+
 ## Provider files
 
 Some scripts here need files that belong to the provider, such as the root-owned helper `scripts/vxnip-kubeadm`, the discovery probe, the node Agent, the CRDs and RBAC. They are not committed here. [`config/provider-pin.json`](config/provider-pin.json) names one provider commit, and [`config/provider-files.txt`](config/provider-files.txt) lists the files to take from it.

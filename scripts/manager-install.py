@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Local manager + Docker CP installer and invitation-bound worker reconciler."""
 import argparse
+from contextlib import contextmanager
 import datetime
 import fcntl
 import hashlib
@@ -16,6 +17,7 @@ import shlex
 import shutil
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tarfile
@@ -27,6 +29,8 @@ BASE = Path('/var/lib/vxnip-manager')
 OWNER = 'vxnip.nvke.dev/manager-installation'
 # A vxnip-utils commit whose install-node.sh matches install-node.sh.sha256.
 NODE_INSTALLER = 'https://raw.githubusercontent.com/VXAnvil/vxnip-utils/1e87309f607ebeff69499fb1258811ba80779235/install-node.sh'
+SYSTEM_UNITS = Path('/etc/systemd/system')
+NETWORK_CONFIG = Path('/etc/vxnip/network')
 
 
 def module(name, path):
@@ -56,6 +60,155 @@ def command(args, data=None, env=None, timeout=180, check=True, cwd=None):
 def collection(raw, key):
     value = json.loads(raw)
     return value if isinstance(value, list) else value[key]
+
+
+@contextmanager
+def manager_lock(path, timeout=0):
+    # This inode must survive archiving the installation directory. Otherwise
+    # a concurrent reinstall could create a second, independently locked file.
+    node.secure_directory(path.parent)
+    target = path.with_name(path.name + '.manager.lock')
+    descriptor = os.open(target, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, 'a') as lock:
+        info = os.fstat(lock.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise ValueError('Unsafe manager lock; installation state is preserved.')
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ValueError('Another manager command is running. Retry shortly.') from None
+                time.sleep(0.2)
+        yield lock
+
+
+@contextmanager
+def legacy_manager_lock(path, timeout=30, create=False):
+    target = path / 'manager.lock'
+    if not create and not target.exists() and not target.is_symlink():
+        yield None
+        return
+    descriptor = os.open(target, os.O_RDWR | (os.O_CREAT if create else 0) | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, 'a') as lock:
+        info = os.fstat(lock.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise ValueError('Unsafe legacy manager lock; original state is preserved.')
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ValueError('An older manager command is running; original state is preserved.') from None
+                time.sleep(0.2)
+        yield lock
+
+
+def archive_peer_network(manager, index):
+    """Archive only the persistent peer files matching this site's layout."""
+    layout = manager.path / ('peer-' + str(index) + '.env')
+    name = manager.state['name'] + '-peer-' + str(index)
+    config = NETWORK_CONFIG / (name + '.env')
+    unit = SYSTEM_UNITS / (name + '-network.service')
+    if not layout.exists():
+        if config.exists() or config.is_symlink() or unit.exists() or unit.is_symlink():
+            raise ValueError('Original peer layout is missing; recovery files are preserved.')
+        return
+    program = '/usr/local/libexec/vxnip-manager-network' + ('-control-plane-only' if index == 0 else '')
+    # Validate both before moving either. A locally replaced unit or network
+    # layout must never be removed just because its name resembles ours.
+    if config.is_symlink() or (config.exists() and config.read_bytes() != layout.read_bytes()):
+        raise ValueError('Peer network configuration changed; original files are preserved.')
+    if unit.is_symlink() or (unit.exists() and
+            [line.strip() for line in unit.read_text().splitlines() if line.strip().startswith('Exec')] !=
+            ['ExecStart=' + program + ' --recover ' + str(config)]):
+        raise ValueError('Peer recovery unit changed; original files are preserved.')
+    dropins = unit.with_name(unit.name + '.d')
+    if dropins.is_symlink() or (dropins.exists() and any(dropins.iterdir())):
+        raise ValueError('Peer recovery has custom drop-ins; original files are preserved.')
+    if not config.exists() and not unit.exists():
+        return  # A previous cleanup already archived both persistent files.
+    manager.logged(['bash', str(ROOT / 'scripts/configure-vxnip-manager-network.sh'), '--remove', str(layout)])
+    destination = manager.path / 'retired-network'
+    node.secure_directory(destination)
+    for source in (config, unit):
+        if source.exists():
+            target = destination / source.name
+            if target.exists() or target.is_symlink():
+                raise ValueError('Peer archive already exists; preserve both files for diagnosis.')
+            node.archive_private(source, target)
+    command(['systemctl', 'daemon-reload'])
+
+
+def archive_completed_site(manager):
+    # Older installed CLIs locked an inode inside the state directory. Respect
+    # that lock too before moving a completed installation out of their path.
+    if getattr(manager, '_legacy_lock_held', False):
+        return _archive_completed_site(manager)
+    with legacy_manager_lock(manager.path):
+        return _archive_completed_site(manager)
+
+
+def _archive_completed_site(manager):
+    """Make the original state path reusable only after proven full teardown."""
+    state = manager.state
+    lifecycle = state.get('lifecycle', {})
+    if state.get('existing') or state.get('machineID') != node.machine_identity() or \
+            not all(re.fullmatch(r'vxnip-[a-z0-9][a-z0-9-]{0,30}', state.get(k, '')) for k in ('name', 'cluster')) or \
+            not re.fullmatch('[a-f0-9]{32}', state.get('installationID', '')) or \
+            lifecycle.get('manager', {}).get('phase') != 'complete' or lifecycle.get('cp', {}).get('phase') != 'complete' or \
+            any(lifecycle.get('workers', {}).get('worker-' + str(i), {}).get('phase') != 'complete'
+                for i in range(1, state['workers'] + 1)):
+        raise ValueError('Site teardown is not complete on this machine; original state is preserved.')
+    if state.get('siteState') != str(manager.path / 'site'):
+        raise ValueError('Adopted or external site storage is not automatically archived.')
+    # A stopped/unavailable Docker daemon is an error, not proof of deletion.
+    for kind in ('container', 'volume', 'network'):
+        args = ['docker', 'ps', '-aq'] if kind == 'container' else ['docker', kind, 'ls', '-q']
+        if command([*args, '--filter', 'label=' + OWNER + '=' + state['installationID']]).stdout.strip():
+            raise ValueError('Owned Docker resources remain; original state is preserved.')
+    if command(['docker', 'ps', '-aq', '--filter', 'label=io.x-k8s.kind.cluster=' + state['name']]).stdout.strip():
+        raise ValueError('Management container remains; original state is preserved.')
+    units = ['vxnip-manager-reconcile.service'] + [
+        'vxnip-nvke-' + state['name'] + '-' + suffix
+        for suffix in ('api.service', 'provider.service', 'enrollment.service', 'identity-recovery.service', 'identity-recovery.timer')]
+    for unit in units:
+        if command(['systemctl', 'is-active', unit], check=False).stdout.strip() in ('active', 'activating', 'reloading', 'deactivating'):
+            raise ValueError('Manager services are still active; original state is preserved.')
+    for index in range(state['workers'] + 1):
+        archive_peer_network(manager, index)
+    destination = manager.path.parent / '.retired' / (manager.path.name + '-' + state['installationID'])
+    node.secure_directory(destination.parent)
+    if destination.exists() or destination.is_symlink():
+        raise ValueError('Retirement archive already exists; original state is preserved.')
+    node.archive_private(manager.path, destination)
+    print('✅ Manager installation state archived: ' + str(destination), flush=True)
+    print('Run the same manager installer to create a new site and new invitations.', flush=True)
+    return destination
+
+
+def completed_archive(path):
+    """Read only: find a local completion receipt when no active state exists."""
+    root = path.parent / '.retired'
+    if not root.is_dir() or root.is_symlink():
+        return None
+    node.secure_directory(root)
+    candidates = [p for p in root.glob(path.name + '-*') if not p.is_symlink() and p.is_dir()]
+    for candidate in sorted(candidates, key=lambda p: p.stat().st_mtime_ns, reverse=True):
+        record = candidate / 'state.json'
+        if record.is_symlink() or not record.is_file():
+            continue
+        state = json.loads(record.read_text())
+        if state.get('machineID') == node.machine_identity() and \
+                state.get('siteState') == str(path / 'site') and \
+                state.get('lifecycle', {}).get('manager', {}).get('phase') == 'complete' and \
+                candidate.name == path.name + '-' + state.get('installationID', ''):
+            return candidate
+    return None
 
 
 def choose_networks(routes):
@@ -619,10 +772,15 @@ def initialize(args):
     node.secure_directory(path)
     if (path / 'state.json').exists():
         old = json.loads((path / 'state.json').read_text())
-        if (args.address and args.address != old['address']) or (args.cluster and args.cluster != old['cluster']) or \
+        if old.get('lifecycle', {}).get('manager', {}).get('phase') == 'complete':
+            # Compatibility with completed removals made by older installers.
+            archive_completed_site(Manager(path))
+            node.secure_directory(path)
+        elif (args.address and args.address != old['address']) or (args.cluster and args.cluster != old['cluster']) or \
                 (args.workers is not None and args.workers != old['workers']) or (args.profile and args.profile != old.get('profile', 'standard')):
             raise ValueError('Arguments do not match the existing installation; the cluster is unchanged.')
-        return path
+        else:
+            return path
     route = json.loads(command(['ip', '-j', '-4', 'route', 'get', '1.1.1.1']).stdout)[0]
     address = args.address or route['prefsrc']
     memory = int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemTotal:'))) * 1024
@@ -651,6 +809,51 @@ def initialize(args):
     return path
 
 
+def manager_action(manager, args):
+    if args.action == 'install':
+        if args.gpu_workers is not None and manager.state.get('gpuWorkers') != args.gpu_workers:
+            manager.state['gpuWorkers'] = args.gpu_workers; manager.save()
+        manager.check_recipe()
+        manager.install()
+    elif args.action == 'status':
+        print(json.dumps(manager.status(), ensure_ascii=False, indent=2))
+    elif args.action == 'invite':
+        if manager.state.get('reconcilePaused') or manager.state.get('lifecycle', {}).get('cp'):
+            raise ValueError('Site teardown is pending or complete. Resolve the original removal operation first.')
+        if args.slot not in ['worker-' + str(i) for i in range(1, manager.state['workers'] + 1)]:
+            raise ValueError('Unknown worker slot.')
+        manager.issue(args.slot)
+        print('Manager: https://' + manager.state['address'] + ':19443\nInvitation: ' + manager.state['slots'][args.slot]['code'])
+    else:
+        removal = module('manager_remove', ROOT / 'scripts/manager-remove.py')
+        removal.execute(manager, {'remove-worker': 'worker', 'delete-cp': 'cp', 'delete-manager': 'manager'}[args.action],
+                        args.slot, args.timeout, args.yes, args.dry_run)
+
+
+def reconcile_manager(path, lock):
+    generation = None
+    fcntl.flock(lock, fcntl.LOCK_UN)
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if not (path / 'state.json').exists():
+                return
+            with legacy_manager_lock(path, timeout=0):
+                manager = Manager(path)
+                if manager.state['machineID'] != node.machine_identity():
+                    raise ValueError('Manager state belongs to another machine.')
+                current = manager.state['installationID']
+                if generation is not None and current != generation:
+                    return  # A stale process must not adopt a reinstalled site.
+                generation = current
+                manager.reconcile()
+        except (RuntimeError, ValueError, BlockingIOError) as error:
+            print(str(error), flush=True)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        time.sleep(5)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--state', type=Path)
@@ -676,45 +879,26 @@ def main():
             (args.cluster and not re.fullmatch(r'vxnip-[a-z0-9][a-z0-9-]{0,20}[a-z0-9]', args.cluster)):
         parser.error('Invalid site name or worker count.')
     os.umask(0o077)
-    path = initialize(args) if args.action == 'install' else args.state or BASE / args.name
-    with (path / 'manager.lock').open('a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ValueError('Another manager command is running. Retry shortly.') from None
-        manager = Manager(path)
-        if manager.state['machineID'] != node.machine_identity():
-            raise ValueError('Manager state belongs to another machine; state is preserved.')
+    path = args.state or BASE / args.name
+    with manager_lock(path, timeout=0 if args.action == 'reconcile' else 30) as lock:
+        if args.action == 'reconcile':
+            reconcile_manager(path, lock)
+            return
         if args.action == 'install':
-            if args.gpu_workers is not None and manager.state.get('gpuWorkers') != args.gpu_workers:
-                manager.state['gpuWorkers'] = args.gpu_workers; manager.save()
-            manager.check_recipe()
-            manager.install()
-        elif args.action == 'status':
-            print(json.dumps(manager.status(), ensure_ascii=False, indent=2))
-        elif args.action == 'invite':
-            if manager.state.get('reconcilePaused') or manager.state.get('lifecycle', {}).get('cp'):
-                raise ValueError('Site teardown is pending or complete. Resolve the original removal operation first.')
-            if args.slot not in ['worker-' + str(i) for i in range(1, manager.state['workers'] + 1)]:
-                raise ValueError('Unknown worker slot.')
-            manager.issue(args.slot)
-            print('Manager: https://' + manager.state['address'] + ':19443\nInvitation: ' + manager.state['slots'][args.slot]['code'])
-        elif args.action in ('remove-worker', 'delete-cp', 'delete-manager'):
-            removal = module('manager_remove', ROOT / 'scripts/manager-remove.py')
-            removal.execute(manager, {'remove-worker': 'worker', 'delete-cp': 'cp', 'delete-manager': 'manager'}[args.action],
-                            args.slot, args.timeout, args.yes, args.dry_run)
-        else:
-            # The persistent reconciler locks each iteration so local CLI commands remain available.
-            fcntl.flock(lock, fcntl.LOCK_UN)
-            while True:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    manager = Manager(path); manager.reconcile()
-                except (RuntimeError, ValueError, BlockingIOError) as error:
-                    print(str(error), flush=True)
-                finally:
-                    fcntl.flock(lock, fcntl.LOCK_UN)
-                time.sleep(5)
+            path = initialize(args)
+        elif not (path / 'state.json').exists():
+            archive = completed_archive(path)
+            if archive and args.action in ('status', 'delete-manager'):
+                print(json.dumps({'retired': True, 'ready': False, 'archive': str(archive)}, indent=2))
+                return
+            raise ValueError('No active manager installation at this path.')
+        node.secure_directory(path)
+        with legacy_manager_lock(path, create=True) as legacy:
+            manager = Manager(path)
+            manager._legacy_lock_held = legacy is not None
+            if manager.state['machineID'] != node.machine_identity():
+                raise ValueError('Manager state belongs to another machine; state is preserved.')
+            manager_action(manager, args)
 
 
 if __name__ == '__main__':

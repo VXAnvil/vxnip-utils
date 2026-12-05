@@ -31,6 +31,8 @@ test:
 	$(PYTHON) scripts/test_installer_progress.py
 	$(PYTHON) scripts/test_manager_install.py
 	$(PYTHON) scripts/test_manager_remove.py
+	$(PYTHON) scripts/test_retirement_reinstall.py
+	$(PYTHON) scripts/test_prepared_reinstall.py
 	$(PYTHON) scripts/test_manager_network_remove.py
 	$(PYTHON) scripts/test_identity_recovery.py
 	$(PYTHON) scripts/test_vxnip_network.py

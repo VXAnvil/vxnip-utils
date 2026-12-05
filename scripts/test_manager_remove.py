@@ -26,6 +26,8 @@ class RemovalTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.events = []; self.tasks = {}; self.cluster_exists = True; self.pool_exists = True; self.kind_exists = True
         self.finish_reset = True
+        self.retire_on_release = True
+        self.identities = {}
         self.m = SimpleNamespace(path=self.root, site=self.root / 'site', bundle=self.root / 'bundle',
                                  state={'name': 'vxnip-test', 'cluster': 'vxnip-w-test', 'address': '192.168.50.10',
                                         'workers': 1, 'machineID': 'local', 'installationID': 'install-id',
@@ -38,7 +40,7 @@ class RemovalTests(unittest.TestCase):
         for short in ('worker', 'cp'):
             claim = {'name': 'vxnip-w-test-' + short, 'uid': 'allocation-' + short, 'namespace': 'nvke-system'}
             self.hosts['host-' + short] = {'metadata': {'name': 'host-' + short, 'uid': 'host-uid-' + short},
-                'spec': {'connectionMode': 'Agent', 'machineID': short + '-machine'}, 'status': {'claim': claim}}
+                'spec': {'connectionMode': 'Agent', 'machineID': ('a' if short == 'worker' else 'b') * 64}, 'status': {'claim': claim}}
             self.infra[short] = {'metadata': {'name': claim['name'], 'uid': claim['uid']},
                                  'spec': {'hostRef': 'host-' + short}, 'status': {'bootstrapStarted': True}}
         self.pool = {'id': 'pool-id', 'name': 'worker-1', 'infra': {'machineTemplate': {'spec': {'template': {'spec': {'hostRef': 'host-worker'}}}}}}
@@ -72,8 +74,10 @@ class RemovalTests(unittest.TestCase):
         if args[1] == 'secrets':
             return json.dumps({'items': list(self.tasks.values())})
         if args[1] == 'secret':
+            if args[2] in self.identities:
+                return json.dumps(self.identities[args[2]])
             for short in ('cp', 'worker'):
-                request = {'action': 'reset-nvke', 'machineID': short + '-machine', 'ownerUID': 'allocation-' + short}
+                request = {'action': 'reset-nvke', 'machineID': self.hosts['host-' + short]['spec']['machineID'], 'ownerUID': 'allocation-' + short}
                 digest = remove.hashlib.sha256(json.dumps(request, separators=(',', ':')).encode()).hexdigest()
                 if args[2] == 'vxnip-task-' + digest[:48]:
                     return json.dumps(self.tasks.get(short))
@@ -89,6 +93,8 @@ class RemovalTests(unittest.TestCase):
             self.events.append(('delete-worker',))
             if self.finish_reset:
                 self.reset('worker'); self.pool_exists = False
+                if self.retire_on_release:
+                    self.retire_worker()
             return ''
         if args[:2] == ('delete', 'cluster'):
             self.assertIsNone(self.hosts['host-worker']['status']['claim'])
@@ -97,6 +103,14 @@ class RemovalTests(unittest.TestCase):
                 self.reset('cp'); self.cluster_exists = False
             return ''
         raise AssertionError(args)
+
+    def retire_worker(self):
+        host = self.hosts['host-worker']
+        self.assertIsNone(host['status']['claim'])
+        host['metadata']['annotations'] = {'vxnip.nvke.dev/agent-retired': 'true'}
+        mid = host['spec']['machineID']
+        self.identities['vxnip-agent-' + mid[:32]] = {'data': {
+            'machineID': encoded(mid), 'retired': encoded('true'), 'revoked': encoded('true')}}
 
     def command_run(self, args, **kw):
         self.events.append(tuple(args))
@@ -217,6 +231,45 @@ class RemovalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'other workload clusters'):
             self.r.manager()
         self.assertNotIn(('delete-cp',), self.events)
+
+    def test_manager_preserves_gateway_until_workers_finish_local_retirement(self):
+        self.retire_on_release = False
+        self.cp_resources()
+        self.r.management_container = Mock(side_effect=lambda: 'kind-id' if self.kind_exists else None)
+        with self.assertRaisesRegex(RuntimeError, 'gateway remains online'):
+            self.r.manager()
+        self.assertTrue(self.kind_exists)
+        self.assertFalse(any(e[:3] == ('systemctl', 'disable', '--now') and e[-1].endswith('provider.service') for e in self.events))
+        self.assertEqual(self.m.state['lifecycle']['cp']['phase'], 'complete')
+        self.retire_worker()
+        self.r.manager()
+        self.assertFalse(self.kind_exists)
+
+    def test_retired_annotation_alone_is_not_a_revoked_identity_receipt(self):
+        self.reset('worker'); self.retire_worker()
+        identity = next(iter(self.identities.values()))
+        identity['data']['revoked'] = encoded('false')
+        with self.assertRaisesRegex(RuntimeError, 'local Agent connections'):
+            self.r.require_retired_workers([self.hosts['host-worker']])
+
+    def test_replaced_worker_identity_cannot_authorize_manager_deletion(self):
+        self.r.worker('worker-1')
+        self.hosts['host-worker']['metadata']['uid']='replacement'
+        with self.assertRaisesRegex(ValueError,'identity changed after departure'):
+            self.r.require_retired_workers(list(self.hosts.values()))
+
+    def test_full_manager_command_archives_only_after_every_cleanup_and_revocation(self):
+        resources={kind:{'id':kind,'name':'owned-'+kind,'created':None} for kind in ('container','volume','network')}
+        def archive(m):
+            self.assertEqual(m.state['lifecycle']['manager']['phase'],'complete')
+            self.assertFalse(self.kind_exists)
+            self.events.append(('archive-state',))
+        with patch.object(remove.Removal,'docker',side_effect=lambda kind,name:resources[kind]), \
+             patch.object(remove.Removal,'management_container',side_effect=lambda:'kind-id' if self.kind_exists else None), \
+             patch.object(remove.install,'archive_completed_site',side_effect=archive) as saved:
+            remove.execute(self.m,'manager',yes=True)
+            saved.assert_called_once_with(self.m)
+        self.assertEqual(self.events[-1],('archive-state',))
 
     def test_repeated_worker_removal_is_a_noop(self):
         self.r.worker('worker-1'); before = list(self.events)

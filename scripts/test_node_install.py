@@ -11,7 +11,7 @@ import tarfile
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 
@@ -107,6 +107,144 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(json.loads((backup / 'connection/config.json').read_text()), data)
         self.assertTrue((backup / 'journal.json').exists()); self.assertFalse(config.exists())
         self.assertEqual((state / 'downloads/runtime').read_bytes(), b'verified runtime')
+
+    def retirement_patches(self, state, config):
+        from contextlib import ExitStack
+        context = ExitStack()
+        units = self.root/'units'; units.mkdir(exist_ok=True)
+        for name in ('nvke-agent.service','nke-agent.service','spire-agent.service','kubelet.service',
+                     'vxnip-node-network.service','vxnip-node-install-resume.service','vxnip-ovn-portmap.service',
+                     'vxnip-nvke-containerd.service','vxnip-nvke-allocation-recovery.timer','vxnip-nvke-allocation-recovery.service'):
+            (units/name).write_text('old installation service')
+        for name,value in {'STATE':state,'CONFIG':config,'AGENT_STATE':self.root/'receipts',
+                           'RETIRED_STATE':self.root/'retired','SYSTEM_UNITS':units}.items():
+            context.enter_context(patch.object(install,name,value))
+        context.enter_context(patch.object(install,'machine_identity',return_value='a'*64))
+        context.enter_context(patch.object(install,'preflight'))
+        context.enter_context(patch.object(install,'secure_directory',side_effect=lambda p:p.mkdir(parents=True,exist_ok=True)))
+        context.enter_context(patch.object(install.ssl,'create_default_context'))
+        return context
+
+    def test_retirement_disables_all_previous_boot_triggers_without_touching_models(self):
+        state,config,_=self.switch_fixture()
+        models=self.root/'models';models.mkdir();weights=models/'weights';weights.write_bytes(b'keep me')
+        inode=weights.stat().st_ino
+        with self.retirement_patches(state,config), \
+             patch.object(install,'urlopen',return_value=Response(b'{"retired":true}')), \
+             patch.object(install.subprocess,'run') as command:
+            install.switch_manager()
+        disabled={c.args[0][-1] for c in command.call_args_list if c.args[0][:3]==['systemctl','disable','--now']}
+        self.assertEqual(disabled,{'vxnip-node-agent.service','nvke-agent.service','nke-agent.service',
+            'spire-agent.service','kubelet.service','vxnip-node-network.service','vxnip-node-install-resume.service',
+            'vxnip-ovn-portmap.service','vxnip-nvke-containerd.service',
+            'vxnip-nvke-allocation-recovery.timer','vxnip-nvke-allocation-recovery.service'})
+        self.assertEqual(weights.read_bytes(),b'keep me');self.assertEqual(weights.stat().st_ino,inode)
+        self.assertFalse(config.exists());self.assertFalse((state/'retirement.json').exists())
+        self.assertFalse(any(c.args[0][0] in ('docker','apt-get','rm','ssh') for c in command.call_args_list))
+
+    def test_confirmed_retirement_resumes_local_failure_without_contacting_old_manager(self):
+        state,config,_=self.switch_fixture()
+        with self.retirement_patches(state,config), \
+             patch.object(install,'urlopen',return_value=Response(b'{"retired":true}')) as remote, \
+             patch.object(install.subprocess,'run',side_effect=OSError('interrupted local stop')):
+            with self.assertRaises(OSError):install.switch_manager()
+            self.assertTrue(config.exists());self.assertTrue((state/'retirement.json').exists())
+            remote.assert_called_once()
+        with self.retirement_patches(state,config), \
+             patch.object(install,'urlopen',side_effect=AssertionError('manager is now unavailable')) as remote, \
+             patch.object(install.subprocess,'run'):
+            install.switch_manager()
+            remote.assert_not_called()
+        self.assertFalse(config.exists())
+        self.assertTrue(any((self.root/'retired').glob('*/connection/config.json')))
+
+    def test_lost_connection_archive_reply_finishes_from_private_completion_receipt(self):
+        state,config,_=self.switch_fixture()
+        archive=install.archive_private
+        def lost_reply(source,destination):
+            archive(source,destination)
+            if source==config.parent:raise OSError('lost reply after durable archive')
+        with self.retirement_patches(state,config), \
+             patch.object(install,'urlopen',return_value=Response(b'{"retired":true}')), \
+             patch.object(install.subprocess,'run'), patch.object(install,'archive_private',side_effect=lost_reply):
+            with self.assertRaises(OSError):install.switch_manager()
+        self.assertFalse(config.exists());self.assertTrue((state/'retirement.json').exists())
+        with self.retirement_patches(state,config), patch.object(install,'urlopen') as remote:
+            install.finish_retirement_checkpoint()
+            remote.assert_not_called()
+        self.assertFalse((state/'retirement.json').exists())
+
+    def test_retirement_checkpoint_selects_original_fallback_disk_after_journal_was_archived(self):
+        primary=self.root/'primary';primary.mkdir()
+        fallback=self.root/'fallback';fallback.mkdir()
+        (fallback/'retirement.json').write_text('{"schema":1}')
+        with patch.object(install,'STATE_CANDIDATES',[primary,fallback]):
+            self.assertEqual(install.select_state(retiring=True),fallback)
+
+    def test_private_archive_never_overwrites_an_existing_receipt(self):
+        source=self.root/'original';source.write_text('new')
+        destination=self.root/'saved';destination.write_text('old receipt')
+        with self.assertRaisesRegex(install.InstallError,'already exists'):
+            install.archive_private(source,destination)
+        self.assertEqual(source.read_text(),'new');self.assertEqual(destination.read_text(),'old receipt')
+
+    def test_reinstall_uses_current_embedded_verifier_with_original_gateway_bundle(self):
+        state=self.root/'state';state.mkdir()
+        tree=self.root/'old-bundle';(tree/'scripts').mkdir(parents=True)
+        old=tree/'scripts/verify-prepared-node.py';old.write_text('old verifier without restart support')
+        instance=object.__new__(install.Installer);instance.tree=tree
+        instance.run_command=Mock()
+        with patch.object(install,'STATE',state), patch.object(install,'_VXNIP_PREPARED_SOURCE','current verifier',create=True):
+            instance.verify_prepared()
+        self.assertEqual((state/'verify-prepared-node.py').read_text(),'current verifier')
+        self.assertEqual(old.read_text(),'old verifier without restart support')
+        self.assertEqual(instance.run_command.call_args.args[0],['python3',str(state/'verify-prepared-node.py'),
+            str(state/'node/artifacts'),'--source-root',str(tree),'--start-runtime'])
+
+    def test_old_successful_retirement_can_finish_boot_cleanup_without_old_manager(self):
+        state,config,data=self.switch_fixture()
+        with self.retirement_patches(state,config), \
+             patch.object(install,'urlopen',return_value=Response(b'{"retired":true}')), \
+             patch.object(install.subprocess,'run'):
+            install.switch_manager()
+        with self.retirement_patches(state,config), patch.object(install.os,'geteuid',return_value=0), \
+             patch.object(install,'urlopen',side_effect=AssertionError('old manager is offline')) as remote, \
+             patch.object(install.subprocess,'run') as command, patch.object(sys,'argv',['node-install.py','--retire']):
+            install.main()
+            remote.assert_not_called()
+            self.assertTrue(any(c.args[0]==['systemctl','disable','--now','nvke-agent.service'] for c in command.call_args_list))
+
+    def test_unfinished_install_without_agent_configuration_is_not_blindly_retired(self):
+        state,config,_=self.switch_fixture();config.unlink()
+        (state/'journal.json').write_text('{"steps":{"gpu":"waiting-reboot"}}')
+        with self.retirement_patches(state,config), patch.object(install.os,'geteuid',return_value=0), \
+             patch.object(install.subprocess,'run') as command, patch.object(sys,'argv',['node-install.py','--retire']):
+            with self.assertRaisesRegex(install.InstallError,'installation record remains'):
+                install.main()
+            command.assert_not_called()
+
+    def test_custom_stop_hook_is_rejected_before_revocation_or_service_changes(self):
+        state,config,data=self.switch_fixture()
+        with self.retirement_patches(state,config), patch.object(install,'urlopen') as remote, \
+             patch.object(install.subprocess,'run') as command:
+            dropins=install.SYSTEM_UNITS/'nvke-agent.service.d';dropins.mkdir()
+            (dropins/'custom.conf').write_text('ExecStopPost=/usr/local/bin/user-data-hook\n')
+            with self.assertRaisesRegex(install.InstallError,'Custom retirement stop hooks'):
+                install.switch_manager()
+            remote.assert_not_called();command.assert_not_called()
+        self.assertEqual(json.loads(config.read_text()),data)
+
+    def test_service_alias_is_disabled_through_its_canonical_unit_once(self):
+        state,config,_=self.switch_fixture()
+        with self.retirement_patches(state,config), \
+             patch.object(install,'urlopen',return_value=Response(b'{"retired":true}')), \
+             patch.object(install.subprocess,'run') as command:
+            alias=install.SYSTEM_UNITS/'nke-agent.service';alias.unlink()
+            alias.symlink_to(install.SYSTEM_UNITS/'nvke-agent.service')
+            install.switch_manager()
+        disabled=[c.args[0][-1] for c in command.call_args_list]
+        self.assertEqual(disabled.count('nvke-agent.service'),1)
+        self.assertNotIn('nke-agent.service',disabled)
 
     def test_real_nonseekable_tty_is_detected(self):
         pid, descriptor = pty.fork()

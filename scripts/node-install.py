@@ -35,6 +35,7 @@ CONFIG = Path("/etc/vxnip-agent/config.json")
 RUNTIME = Path("/opt/vxnip/runtime")
 AGENT_STATE = Path('/var/lib/vxnip-agent')
 RETIRED_STATE = Path('/var/lib/vxnip-retired')
+SYSTEM_UNITS = Path('/etc/systemd/system')
 PACKAGES = ["ca-certificates", "curl", "iproute2", "iptables", "kmod", "openvswitch-switch",
             "conntrack", "socat", "ethtool", "nftables", "procps", "util-linux", "openssl", "tar", "gzip"]
 
@@ -53,6 +54,10 @@ class RebootPending(InstallError):
 
 def gpu_source():
     return globals().get('_VXNIP_GPU_SOURCE') or Path(__file__).with_name('node-gpu.py').read_text()
+
+
+def prepared_source():
+    return globals().get('_VXNIP_PREPARED_SOURCE') or Path(__file__).with_name('verify-prepared-node.py').read_text()
 
 
 def gpu_module():
@@ -141,6 +146,8 @@ def archive_private(source, destination):
     """Retain private state durably before removing it across filesystems."""
     if source.is_symlink() or not (source.is_file() or source.is_dir()):
         raise InstallError('Unexpected private backup input; original state is preserved: ' + str(source))
+    if destination.exists() or destination.is_symlink():
+        raise InstallError('Private backup destination already exists; original state is preserved: ' + str(destination))
     try:
         source.rename(destination)
     except OSError as error:
@@ -580,7 +587,13 @@ class Installer:
         self.run_command([*args, "--apply", str(STATE / "node/artifacts")], env)
 
     def verify_prepared(self):
-        self.run_command(['python3', str(self.tree / 'scripts/verify-prepared-node.py'), str(STATE / 'node/artifacts')])
+        # The gateway may still serve an older verified bundle. Use the helper
+        # belonging to this standalone installer, and validate against that
+        # bundle's original pinned binaries without replacing its contents.
+        verifier = STATE / 'verify-prepared-node.py'
+        atomic(verifier, prepared_source().encode())
+        self.run_command(['python3', str(verifier), str(STATE / 'node/artifacts'),
+                          '--source-root', str(self.tree), '--start-runtime'])
 
     def prepare_gpu(self):
         gpu = gpu_module()
@@ -599,7 +612,8 @@ class Installer:
 
     def enable_resume(self):
         source = globals().get('_VXNIP_INSTALLER_SOURCE') or Path(__file__).read_text()
-        content = '_VXNIP_GPU_SOURCE = ' + repr(gpu_source()) + '\n_VXNIP_INSTALLER_SOURCE = ' + repr(source) + '\n' + source
+        content = '_VXNIP_GPU_SOURCE = ' + repr(gpu_source()) + '\n_VXNIP_PREPARED_SOURCE = ' + repr(prepared_source()) + \
+                  '\n_VXNIP_INSTALLER_SOURCE = ' + repr(source) + '\n' + source
         target = STATE / 'resume-installer.py'
         atomic(target, content.encode(), 0o600)
         unit = Path('/etc/systemd/system/vxnip-node-install-resume.service')
@@ -790,12 +804,60 @@ def ask_invitation():
             say(str(error))
 
 
+def retirement_services():
+    selected = []
+    targets = set()
+    for name in ('vxnip-node-agent.service', 'vxnip-nvke-allocation-recovery.timer', 'vxnip-nvke-allocation-recovery.service',
+                 'nvke-agent.service', 'nke-agent.service', 'spire-agent.service', 'kubelet.service',
+                 'vxnip-node-network.service', 'vxnip-node-install-resume.service',
+                 'vxnip-ovn-portmap.service', 'vxnip-nvke-containerd.service'):
+        unit = SYSTEM_UNITS / name
+        if unit.exists() or unit.is_symlink():
+            dropins = unit.with_name(unit.name + '.d')
+            if dropins.is_symlink():
+                raise InstallError('Custom retirement unit drop-ins require inspection; services are preserved.')
+            for source in [unit, *dropins.glob('*.conf')]:
+                if source.is_symlink() and source.resolve() == Path('/dev/null'):
+                    continue
+                if source.stat().st_size > 65536 or any(re.match(r'^ExecStop(?:Post)?\s*=', line.strip())
+                        for line in source.read_text().splitlines()):
+                    raise InstallError('Custom retirement stop hooks require inspection; services are preserved.')
+            target = unit.resolve()
+            if target not in targets:
+                selected.append(name)
+                targets.add(target)
+        elif name == 'vxnip-node-agent.service' and CONFIG.exists():
+            selected.append(name)  # Require the known connection's service to stop.
+    return selected
+
+
+def disable_retired_services():
+    for name in retirement_services():
+        kwargs = {} if name == 'vxnip-node-agent.service' else {'stdout': subprocess.DEVNULL}
+        subprocess.run(['systemctl', 'disable', '--now', name], check=True, **kwargs)
+
+
+def retired_connection_exists():
+    if not RETIRED_STATE.exists():
+        return False
+    secure_directory(RETIRED_STATE)
+    for config in RETIRED_STATE.glob('*/connection/config.json'):
+        if config.is_symlink() or not config.is_file():
+            continue
+        secure_directory(config.parent)
+        old = json.loads(config.read_text())
+        if old.get('machineID') == machine_identity() and old.get('credential') and not old.get('invitation'):
+            return True
+    return False
+
+
 def switch_manager(server=None, code=None):
     """Retire a released old connection before touching local credentials."""
     old = json.loads(CONFIG.read_text())
     if old.get('machineID') != machine_identity() or old.get('invitation'):
         raise InstallError('Original connection identity or enrollment state is invalid. Configuration is preserved.')
     preflight(check_space=False)
+    retirement_services()  # Reject unknown stop hooks before remote revocation.
     saved_journal = STATE / 'journal.json'
     if saved_journal.exists():
         steps = json.loads(saved_journal.read_text()).get('steps', {})
@@ -807,31 +869,41 @@ def switch_manager(server=None, code=None):
         _, host, port = endpoint(server)
         trust_manager(host, port, pin)
         save(STATE / 'reconnect.json', {'endpoint': server, 'code': code})
-    context = ssl.create_default_context(cafile=str(CONFIG.parent / 'ca.crt'))
-    request = Request(old['endpoint'].rstrip('/') + '/v1/agent/retire',
-                      data=json.dumps({'machineID': old['machineID']}).encode(),
-                      headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + old['credential']})
-    try:
-        with urlopen(request, context=context, timeout=20) as response:
-            retired = json.loads(response.read(4096))
-    except HTTPError as error:
-        if error.code == 409:
-            raise InstallError('The old manager has not released this allocation or still has pending tasks. Leave the cluster first, then rerun the switch command; configuration is preserved.') from None
-        if error.code == 404:
-            raise InstallError('Update the old manager to support identity retirement first; configuration is preserved.') from None
-        raise InstallError('The old manager did not confirm identity retirement; configuration is preserved.') from None
-    if retired != {'retired': True}:
-        raise InstallError('The old manager did not return a valid retirement receipt; configuration is preserved.')
-    subprocess.run(['systemctl', 'disable', '--now', 'vxnip-node-agent.service'], check=True)
+    receipt_path = STATE / 'retirement.json'
+    receipt = {'schema': 1, 'connectionSHA256': hashlib.sha256(json.dumps(old, sort_keys=True).encode()).hexdigest()}
+    backup = RETIRED_STATE / receipt['connectionSHA256']
+    if receipt_path.exists():
+        if json.loads(receipt_path.read_text()) != receipt:
+            raise InstallError('Retirement receipt belongs to another connection; state is preserved.')
+    else:
+        context = ssl.create_default_context(cafile=str(CONFIG.parent / 'ca.crt'))
+        request = Request(old['endpoint'].rstrip('/') + '/v1/agent/retire',
+                          data=json.dumps({'machineID': old['machineID']}).encode(),
+                          headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + old['credential']})
+        try:
+            with urlopen(request, context=context, timeout=20) as response:
+                retired = json.loads(response.read(4096))
+        except HTTPError as error:
+            if error.code == 409:
+                raise InstallError('The old manager has not released this allocation or still has pending tasks. Leave the cluster first, then rerun the switch command; configuration is preserved.') from None
+            if error.code == 404:
+                raise InstallError('Update the old manager to support identity retirement first; configuration is preserved.') from None
+            raise InstallError('The old manager did not confirm identity retirement; configuration is preserved.') from None
+        if retired != {'retired': True}:
+            raise InstallError('The old manager did not return a valid retirement receipt; configuration is preserved.')
+        # A failed local stop/archive can resume from a confirmed revocation
+        # without contacting a manager that may subsequently be shut down.
+        save(receipt_path, receipt)
+        sync_directory(STATE)
+    # Reset releases the allocation; retirement also quiesces every old boot
+    # trigger. Runtime binaries/storage and NVIDIA software remain reusable.
+    disable_retired_services()
     preflight(check_space=False)  # Check again after any old local task has stopped.
     receipts = AGENT_STATE
     if receipts.exists() and any('success' not in json.loads(p.read_text()) for p in receipts.glob('vxnip-task-*.json')):
         raise InstallError('Unconfirmed Agent receipts remain after retirement. Preserve local state for diagnosis.')
-    backup = RETIRED_STATE / (str(time.time_ns()) + '-' + old['machineID'][:12])
     secure_directory(backup)
-    service = Path('/etc/systemd/system/vxnip-node-network.service')
-    if service.exists():
-        subprocess.run(['systemctl', 'disable', '--now', service.name], check=True, stdout=subprocess.DEVNULL)
+    save(backup / 'retirement.json', receipt)
     profile_file = CONFIG.parent / 'network.json'
     if profile_file.exists():
         profile = json.loads(profile_file.read_text())
@@ -851,14 +923,36 @@ def switch_manager(server=None, code=None):
     # Move the active connection last: a crash before this point can retry the
     # old server's idempotent retirement; afterwards no old journal remains.
     archive_private(CONFIG.parent, backup / 'connection')
+    receipt_path.unlink()
+    sync_directory(STATE)
     say('✅ Original allocation released and identity retired. Private configuration is backed up; machine identity and verified downloads are preserved.')
+
+
+def finish_retirement_checkpoint():
+    """Finish a lost reply after the old connection was durably archived."""
+    checkpoint = STATE / 'retirement.json'
+    if CONFIG.exists() or not checkpoint.exists():
+        return
+    receipt = json.loads(checkpoint.read_text())
+    digest = receipt.get('connectionSHA256', '')
+    if receipt.get('schema') != 1 or not re.fullmatch('[a-f0-9]{64}', digest):
+        raise InstallError('Invalid retirement checkpoint; original state is preserved.')
+    backup = RETIRED_STATE / digest
+    archived = backup / 'connection/config.json'
+    old = json.loads(archived.read_text()) if archived.is_file() and not archived.is_symlink() else {}
+    if old.get('machineID') != machine_identity() or \
+            hashlib.sha256(json.dumps(old, sort_keys=True).encode()).hexdigest() != digest or \
+            not (backup / 'retirement.json').is_file() or json.loads((backup / 'retirement.json').read_text()) != receipt:
+        raise InstallError('Retirement backup could not be verified; original state is preserved.')
+    checkpoint.unlink()
+    sync_directory(STATE)
 
 
 def select_state(requested=None, retiring=False):
     if requested:
         return requested
     candidates = STATE_CANDIDATES
-    records = [p for p in candidates if (p / 'journal.json').exists() or (p / 'reconnect.json').exists()]
+    records = [p for p in candidates if any((p / n).exists() for n in ('journal.json', 'reconnect.json', 'retirement.json'))]
     if len(records) > 1:
         raise InstallError('Multiple installation records found. Select the original directory with --state-dir; state is preserved.')
     if records:
@@ -896,10 +990,16 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise InstallError("Another installation is running. Wait for it to finish.") from None
+        finish_retirement_checkpoint()
         if args.retire:
             if CONFIG.exists():
                 switch_manager()
             else:
+                if (STATE / 'journal.json').exists() or (STATE / 'reconnect.json').exists():
+                    raise InstallError('No active Agent connection, but an installation record remains. Preserve it and inspect the unfinished operation before retirement.')
+                if retired_connection_exists():
+                    preflight(check_space=False)
+                    disable_retired_services()
                 say('No active Agent connection; retirement is already complete.')
             return
         saved = json.loads((STATE / "journal.json").read_text()) if (STATE / "journal.json").exists() else {}
