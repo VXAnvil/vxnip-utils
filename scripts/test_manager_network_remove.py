@@ -11,6 +11,30 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class NetworkRemovalTests(unittest.TestCase):
+    def test_cp_route_removal_preserves_unrelated_tailscale_advertisements(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); binary = root/'bin'; binary.mkdir()
+            entry = root/'network.sh'
+            entry.write_text((ROOT/'scripts/configure-vxnip-manager-network.sh').read_text().replace('$EUID == 0', '1 == 1'))
+            layout = root/'layout.env'
+            layout.write_text('CLUSTER=vxnip-test-peer-0\nCP_IP=172.30.96.20\nMANAGER_IP=100.100.0.10\nWORKER_IP=\nTRANSPORT=agent\nNETWORK_MODE=tailscale\nTAILSCALE_CP_ROUTE_OWNED=1\n')
+            fake = '''import json,os,sys
+from pathlib import Path
+name=Path(sys.argv[0]).name;args=sys.argv[1:];root=Path(os.environ['NETWORK_TEST'])
+with (root/'calls.jsonl').open('a') as f:f.write(json.dumps([name,*args])+'\\n')
+if name=='ip':print('[{"dev":"eth0"}]')
+elif name=='iptables':sys.exit(1)
+elif name=='tailscale' and args[:2]==['debug','prefs']:
+ print('{"AdvertiseRoutes":["172.30.96.20/32","192.168.50.99/32"]}')
+'''
+            for name in ['ip','iptables','systemctl','tailscale']:
+                p=binary/name;p.write_text('#!'+sys.executable+'\n'+fake);p.chmod(0o755)
+            result=subprocess.run(['bash',str(entry),'--remove',str(layout)],capture_output=True,text=True,
+                                  env=dict(os.environ,NETWORK_TEST=str(root),PATH=str(binary)+':'+os.environ['PATH']))
+            self.assertEqual(result.returncode,0,result.stderr)
+            calls=[json.loads(x) for x in (root/'calls.jsonl').read_text().splitlines()]
+            self.assertIn(['tailscale','set','--advertise-routes=192.168.50.99/32'],calls)
+
     def test_removal_is_scoped_idempotent_and_never_adds_rules_or_changes_policy(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp); binary = root / 'bin'; binary.mkdir()

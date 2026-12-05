@@ -19,7 +19,8 @@ def validate(value):
         raise ValueError('Unsupported site network profile')
     for key in ('managerIP', 'controlPlaneIP'):
         ip = ipaddress.IPv4Address(value[key])
-        if not ip.is_private or ip.is_loopback or ip.is_unspecified or ip.is_multicast:
+        tailscale = key == 'managerIP' and ip in ipaddress.IPv4Network('100.64.0.0/10')
+        if not (ip.is_private or tailscale) or ip.is_loopback or ip.is_unspecified or ip.is_multicast:
             raise ValueError('Site endpoints must use routable private IPv4 addresses')
     pod = ipaddress.IPv4Network(value['podCIDR'])
     if not pod.is_private or pod.prefixlen < 12 or any(ipaddress.IPv4Address(value[k]) in pod for k in ('managerIP', 'controlPlaneIP')):
@@ -34,6 +35,13 @@ def run(args):
 def route(profile, call=run, check=False):
     manager, cp = profile['managerIP'], profile['controlPlaneIP']
     path = json.loads(call(['ip', '-j', '-4', 'route', 'get', manager]))
+    if ipaddress.IPv4Address(manager) in ipaddress.IPv4Network('100.64.0.0/10'):
+        if len(path) != 1 or path[0].get('dev') != 'tailscale0' or path[0].get('gateway'):
+            raise ValueError('The Tailscale manager must be reached through tailscale0')
+        cp_path = json.loads(call(['ip', '-j', '-4', 'route', 'get', cp]))
+        if len(cp_path) != 1 or cp_path[0].get('dev') != 'tailscale0':
+            raise ValueError('Approve the manager-advertised ' + cp + '/32 route in Tailscale, then rerun the same installer')
+        return  # Tailscale owns this route; never install a competing static route.
     if len(path) != 1 or path[0].get('gateway') or path[0].get('dev') == 'lo':
         raise ValueError('This installer requires a manager on the directly connected LAN')
     device = path[0]['dev']
@@ -111,17 +119,24 @@ WantedBy=multi-user.target
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['check', 'prepare', 'watch'])
+    parser.add_argument('action', choices=['check', 'prepare', 'watch', 'connect'])
     parser.add_argument('--profile', type=Path)
     parser.add_argument('--manager-ip')
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error('Run as the locally authorized root service')
     os.umask(0o077)
-    if args.action == 'check':
+    if args.action in ('check', 'connect'):
         profile = validate(json.loads(args.profile.read_text()))
         if profile['managerIP'] != args.manager_ip:
             raise ValueError('Site profile differs from the authenticated manager address')
+        if args.action == 'connect' and ipaddress.IPv4Address(profile['managerIP']) in ipaddress.IPv4Network('100.64.0.0/10'):
+            status = json.loads(run(['tailscale', 'status', '--json']))
+            if status.get('BackendState') != 'Running':
+                raise ValueError('Sign in to Tailscale on this node before installing')
+            prefs = json.loads(run(['tailscale', 'debug', 'prefs']))
+            if not prefs.get('RouteAll'):
+                run(['tailscale', 'set', '--accept-routes=true'])
         route(profile, check=True)
         return
     if args.action == 'prepare':

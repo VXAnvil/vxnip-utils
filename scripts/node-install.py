@@ -243,7 +243,12 @@ def local_ip(host, port):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.connect(address)
         result = sock.getsockname()[0]
-    if not ipaddress.IPv4Address(result).is_global and not ipaddress.IPv4Address(result).is_private:
+    ip = ipaddress.IPv4Address(result)
+    if ip in ipaddress.IPv4Network('100.64.0.0/10'):
+        route = json.loads(subprocess.check_output(['ip', '-j', '-4', 'route', 'get', address[0]], text=True))
+        if len(route) != 1 or route[0].get('dev') != 'tailscale0':
+            raise InstallError('The selected shared IPv4 address must use tailscale0.')
+    elif not ip.is_global and not ip.is_private:
         raise InstallError("Cannot automatically select a routable local IPv4 address.")
     return result
 
@@ -254,10 +259,18 @@ def early_inventory(identity, node_ip):
             "interfaces": [{"addresses": [node_ip + "/32"]}]}
 
 
-def preflight(root=Path("/"), check_space=True):
+def ubuntu_version(root=Path('/')):
     release = dict(line.split("=", 1) for line in (root / "etc/os-release").read_text().splitlines() if "=" in line)
-    if release.get("ID", "").strip('"') != "ubuntu" or release.get("VERSION_ID", "").strip('"') not in {"22.04", "24.04"}:
-        raise InstallError("Ubuntu 22.04 and 24.04 are supported.")
+    match = re.fullmatch(r'(\d+)\.(\d+)', release.get('VERSION_ID', '').strip('"'))
+    if release.get('ID', '').strip('"') != 'ubuntu' or not match:
+        raise InstallError('An Ubuntu installation with a valid VERSION_ID is required.')
+    return tuple(map(int, match.groups()))
+
+
+def preflight(root=Path("/"), check_space=True):
+    version = ubuntu_version(root)
+    if version != (22, 4) and version < (24, 4):
+        raise InstallError('Ubuntu 22.04 or Ubuntu 24.04 and newer is required.')
     for path in ["etc/kubernetes/kubelet.conf", "etc/kubernetes/bootstrap-kubelet.conf",
                  "var/lib/vxnip-kubeadm/current.json", "var/lib/homelab-kubeadm/current.json", "var/lib/etcd/member"]:
         if (root / path).exists() or (root / path).is_symlink():
@@ -634,6 +647,12 @@ WantedBy=multi-user.target
             self.verify_prepared()
         self.prepare_gpu()
         profile = self.tree / 'config/site-network.json'
+        if profile.exists() and ipaddress.IPv4Address(json.loads(profile.read_text())['managerIP']) in ipaddress.IPv4Network('100.64.0.0/10'):
+            say('Tailscale: approve the manager-advertised CP /32 route in the admin console if requested. Then rerun this same installer.')
+            self.step('tailscale-route', 'Accepting and checking the Tailscale CP route',
+                      lambda: self.run_command(['python3', str(self.tree / 'scripts/node-network.py'), 'connect',
+                                               '--profile', str(profile), '--manager-ip', socket.gethostbyname(urlsplit(self.server).hostname)]),
+                      replay_safe=True)
         if 'host' not in self.state['steps'] and profile.exists():
             self.run_command(['python3', str(self.tree / 'scripts/node-network.py'), 'check',
                               '--profile', str(profile), '--manager-ip', socket.gethostbyname(urlsplit(self.server).hostname)])

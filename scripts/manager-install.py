@@ -85,9 +85,8 @@ def container_snapshot(names):
 def fresh_host(address, compact=False):
     if os.geteuid() != 0:
         raise ValueError('Run the manager installer with sudo bash.')
-    release = dict(line.split('=', 1) for line in Path('/etc/os-release').read_text().splitlines() if '=' in line)
-    if release.get('ID', '').strip('"') != 'ubuntu' or release.get('VERSION_ID', '').strip('"') != '24.04':
-        raise ValueError('New managers currently require Ubuntu 24.04.')
+    if node.ubuntu_version() < (24, 4):
+        raise ValueError('New managers require Ubuntu 24.04 or newer.')
     node.preflight()
     memory = int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemTotal:'))) * 1024
     required_memory = (7.4 if compact else 15) * 1024**3
@@ -99,7 +98,14 @@ def fresh_host(address, compact=False):
     assigned = json.loads(command(['ip', '-j', '-4', 'address', 'show']).stdout)
     if not any(a.get('local') == address for i in assigned for a in i.get('addr_info', [])):
         raise ValueError('Manager address is not assigned to a local interface.')
-    if not ipaddress.IPv4Address(address).is_private or ipaddress.IPv4Address(address).is_loopback:
+    ip = ipaddress.IPv4Address(address)
+    if ip in ipaddress.IPv4Network('100.64.0.0/10'):
+        if not any(i['ifname'] == 'tailscale0' and any(a.get('local') == address for a in i.get('addr_info', [])) for i in assigned):
+            raise ValueError('Use this machine authenticated tailscale0 address.')
+        status = json.loads(command(['tailscale', 'status', '--json']).stdout)
+        if status.get('BackendState') != 'Running' or address not in status.get('TailscaleIPs', []):
+            raise ValueError('Sign in to Tailscale on this machine before installing.')
+    elif not ip.is_private or ip.is_loopback or ip.is_unspecified or ip.is_multicast:
         raise ValueError('Use this machine LAN IPv4 address.')
 
 
@@ -411,6 +417,14 @@ test -z "$(ss -H -ltn 'sport = :22')"
         path = self.path / ('peer-' + str(index) + '.env')
         values = {'CLUSTER': self.state['name'] + '-peer-' + str(index), 'CP_IP': self.state['networks']['cp'],
                   'MANAGER_IP': self.state['address'], 'WORKER_IP': address, 'TRANSPORT': 'agent'}
+        if ipaddress.IPv4Address(self.state['address']) in ipaddress.IPv4Network('100.64.0.0/10'):
+            values['NETWORK_MODE'] = 'tailscale'
+            if index == 0:
+                if 'tailscaleCPRouteOwned' not in self.state:
+                    prefs = json.loads(command(['tailscale', 'debug', 'prefs']).stdout)
+                    self.state['tailscaleCPRouteOwned'] = self.state['networks']['cp'] + '/32' not in (prefs.get('AdvertiseRoutes') or [])
+                    self.save()
+                values['TAILSCALE_CP_ROUTE_OWNED'] = '1' if self.state['tailscaleCPRouteOwned'] else '0'
         content = ''.join(key + '=' + shlex.quote(value) + '\n' for key, value in values.items())
         if path.exists() and path.read_text() != content:
             raise ValueError('Worker slot network address changed. Check the original allocation first.')
@@ -623,6 +637,8 @@ def initialize(args):
                      if any(a.get('local') == address for a in i.get('addr_info', [])))
     entry = next(a for a in interface['addr_info'] if a.get('local') == address)
     lan = str(ipaddress.IPv4Interface(address + '/' + str(entry['prefixlen'])).network)
+    if ipaddress.IPv4Address(address) in ipaddress.IPv4Network('100.64.0.0/10'):
+        lan = '100.64.0.0/10'
     data = {'schema': 1, 'name': args.name, 'cluster': args.cluster or args.name.replace('vxnip-', 'vxnip-w-', 1),
             'address': address, 'interface': interface['ifname'], 'lan': lan, 'arch': node.architecture(),
             'installationID': secrets.token_hex(16), 'workers': args.workers or 1, 'slots': {}, 'steps': {},

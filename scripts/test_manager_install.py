@@ -142,6 +142,31 @@ class ManagerTests(unittest.TestCase):
         value = manager.choose_networks([{'dst': '172.30.96.0/24'}, {'dst': '10.220.0.0/16'}, {'dst': 'default'}])
         self.assertEqual(value['docker'], '172.30.97.0/24'); self.assertEqual(value['pod'], '10.219.0.0/16')
 
+    def test_manager_accepts_newer_ubuntu_without_an_upper_version_limit(self):
+        for version in [(24, 4), (24, 10), (26, 4), (30, 4)]:
+            with self.subTest(version=version), patch.object(manager.os, 'geteuid', return_value=0), \
+                 patch.object(manager.node, 'ubuntu_version', return_value=version), patch.object(manager.node, 'preflight'), \
+                 patch.object(manager.Path, 'read_text', return_value='MemTotal: 16777216 kB\n'), \
+                 patch.object(manager.Path, 'is_file', return_value=True), \
+                 patch.object(manager.shutil, 'disk_usage', return_value=SimpleNamespace(free=50*1024**3)), \
+                 patch.object(manager, 'command', return_value=SimpleNamespace(stdout=json.dumps([
+                     {'ifname':'eth0','addr_info':[{'local':'192.168.50.10'}]}]))):
+                manager.fresh_host('192.168.50.10')
+        with patch.object(manager.os, 'geteuid', return_value=0), patch.object(manager.node, 'ubuntu_version', return_value=(22, 4)):
+            with self.assertRaisesRegex(ValueError, '24.04 or newer'):
+                manager.fresh_host('192.168.50.10')
+
+    def test_tailscale_network_layout_tracks_only_new_cp_advertisement(self):
+        value = self.fixture(); value.state['address'] = '100.100.0.10'; value.logged = Mock()
+        value.network_peer = manager.Manager.network_peer.__get__(value)
+        with patch.object(manager, 'command', return_value=SimpleNamespace(stdout='{"AdvertiseRoutes":["192.168.50.99/32"]}')) as call:
+            value.network_peer(0, '')
+            value.network_peer(0, '')
+        call.assert_called_once()
+        layout = (value.path/'peer-0.env').read_text()
+        self.assertIn('NETWORK_MODE=tailscale\n', layout)
+        self.assertIn('TAILSCALE_CP_ROUTE_OWNED=1\n', layout)
+
     def test_generated_manager_entry_matches_source_and_is_reproducible(self):
         self.assertEqual(builder.payload(), builder.payload())
         self.assertEqual((ROOT / 'install-manager.sh').read_text(), builder.content())
@@ -244,6 +269,22 @@ class NetworkTests(unittest.TestCase):
             return json.dumps([{'dev': 'eth0'}]) if 'get' in args else '[]'
         network.route(self.profile(), execute, check=True)
         self.assertFalse(any('add' in c or 'replace' in c for c in calls))
+
+    def test_tailscale_profile_uses_approved_route_without_static_routes(self):
+        profile = network.validate(dict(self.profile(), managerIP='100.100.0.10'))
+        calls = []
+        def execute(args):
+            calls.append(args)
+            return '[{"dev":"tailscale0"}]'
+        network.route(profile, execute)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(c[:5] == ['ip','-j','-4','route','get'] for c in calls))
+        def unapproved(args):
+            return json.dumps([{'dev':'tailscale0' if args[-1] == profile['managerIP'] else 'eth0'}])
+        with self.assertRaisesRegex(ValueError, 'Approve.*172.30.96.20/32'):
+            network.route(profile, unapproved)
+        with self.assertRaisesRegex(ValueError, 'tailscale0'):
+            network.route(profile, lambda _: '[{"dev":"eth0"}]')
 
     def test_conflicting_route_and_non_lan_manager_are_not_overwritten(self):
         for routes in [[{'gateway': '192.168.50.1', 'dev': 'eth0'}], [{'gateway': '192.168.50.10', 'dev': 'other0'}]]:

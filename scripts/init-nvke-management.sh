@@ -19,7 +19,7 @@ python3 - "$address" "$cidr" <<'PY'
 from ipaddress import IPv4Address, IPv4Network
 import sys
 ip = IPv4Address(sys.argv[1])
-if not ip.is_private or ip.is_loopback or ip.is_unspecified or ip not in IPv4Network(sys.argv[2]):
+if not (ip.is_private or ip in IPv4Network('100.64.0.0/10')) or ip.is_loopback or ip.is_unspecified or ip not in IPv4Network(sys.argv[2]):
     sys.exit("Use a private address inside the enrollment network.")
 PY
 ip -o -4 addr show | awk -v ip="$address" '{split($4,a,"/"); if (a[1]==ip) found=1} END {exit !found}'

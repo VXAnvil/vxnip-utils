@@ -35,8 +35,11 @@ case "$(uname -m):$arch" in
 esac
 if [[ $agent_mode != 1 ]]; then id "$ssh_user" >/dev/null || fail "SSH user does not exist: $ssh_user"; fi
 . /etc/os-release
-[[ $ID == ubuntu && ( $VERSION_ID == 22.04 || $VERSION_ID == 24.04 ) ]] ||
-    fail "This lab procedure targets Ubuntu 22.04 and 24.04."
+[[ $ID == ubuntu && $VERSION_ID =~ ^([0-9]+)\.([0-9]+)$ ]] || fail "Use Ubuntu with a valid VERSION_ID."
+ubuntu_major=$((10#${BASH_REMATCH[1]}))
+ubuntu_minor=$((10#${BASH_REMATCH[2]}))
+(( (ubuntu_major == 22 && ubuntu_minor == 4) || ubuntu_major > 24 || (ubuntu_major == 24 && ubuntu_minor >= 4) )) ||
+    fail "Use Ubuntu 22.04 or Ubuntu 24.04 and newer."
 tools=(python3 ctr ss)
 if [[ $agent_mode != 1 ]]; then tools+=(visudo); fi
 for tool in "${tools[@]}"; do

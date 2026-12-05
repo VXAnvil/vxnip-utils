@@ -10,6 +10,10 @@ Installers, the cluster setup skill and lab tooling for [VXNIP](https://github.c
 - NVKE management bundle packaging, worker preparation, network configuration and recovery scripts under `scripts/`, with deployment inputs under `config/`. The NVKE deploy target `deploy/vxnip` stays in the provider and is fetched with the other provider files.
 - Optional lab helpers under [`hack/lab/`](hack/lab/README.md) and validation results under `docs/`.
 
+The manager OS check accepts Ubuntu 24.04 and newer without an upper version limit. Node installers also retain Ubuntu 22.04 compatibility. Dependency, resource and existing-allocation checks still apply.
+
+For machines in one tailnet, use the manager's locally assigned Tailscale IPv4 address. The installer checks that it belongs to an authenticated `tailscale0`, advertises the workload CP host route while preserving existing advertisements, and lets workers accept the approved route. If the tailnet requires subnet-route approval, approve the printed CP `/32` in its admin console and rerun the same worker installer. SSH between manager and workers is not required. CP teardown withdraws only the route created by that installation.
+
 ## Provider files
 
 Some scripts here need files that belong to the provider, such as the root-owned helper `scripts/vxnip-kubeadm`, the discovery probe, the node Agent, the CRDs and RBAC. They are not committed here. [`config/provider-pin.json`](config/provider-pin.json) names one provider commit, and [`config/provider-files.txt`](config/provider-files.txt) lists the files to take from it.

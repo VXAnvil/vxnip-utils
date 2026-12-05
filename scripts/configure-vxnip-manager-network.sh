@@ -51,20 +51,32 @@ if [[ $mode == --remove ]]; then
     fi
 fi
 excluded_peer=()
+if [[ $network_mode == tailscale && $mode != --remove ]]; then
+    routes=$(tailscale debug prefs | python3 -c '
+import ipaddress,json,sys
+routes=set(json.load(sys.stdin).get("AdvertiseRoutes") or [])
+routes.add(sys.argv[1]+"/32")
+if ipaddress.IPv4Address(sys.argv[2]) not in ipaddress.IPv4Network("100.64.0.0/10"):
+    routes.add(sys.argv[2]+"/32")
+print(",".join(sorted(routes)))
+' "$CP_IP" "$MANAGER_IP")
+    tailscale set --snat-subnet-routes=false --advertise-routes="$routes"
+    printf 'Approve the CP route in Tailscale if needed: %s/32\n' "$CP_IP"
+elif [[ $network_mode == tailscale && $mode == --remove && -z $WORKER_IP && ${TAILSCALE_CP_ROUTE_OWNED:-0} == 1 ]]; then
+    routes=$(tailscale debug prefs | python3 -c '
+import json,sys
+routes=set(json.load(sys.stdin).get("AdvertiseRoutes") or [])
+routes.discard(sys.argv[1]+"/32")
+print(",".join(sorted(routes)))
+' "$CP_IP")
+    tailscale set --advertise-routes="$routes"
+fi
 if [[ -n $WORKER_IP ]]; then
     peer_iface=$(ip -j -4 route get "$WORKER_IP" | python3 -c 'import json,sys;print(json.load(sys.stdin)[0]["dev"])')
     [[ $peer_iface =~ ^[a-zA-Z0-9_.-]+$ ]]
     excluded_peer=('!' -d "$WORKER_IP/32")
     if [[ $network_mode == tailscale && $mode != --remove ]]; then
         [[ $peer_iface == tailscale0 ]]
-        routes=$(tailscale debug prefs | python3 -c '
-import json,sys
-routes=set(json.load(sys.stdin).get("AdvertiseRoutes") or [])
-routes.update(ip+"/32" for ip in sys.argv[1:])
-print(",".join(sorted(routes)))
-' "$CP_IP" "$MANAGER_IP")
-        tailscale set --snat-subnet-routes=false --advertise-routes="$routes"
-        printf 'Approve these routes in Tailscale if needed: %s/32, %s/32\n' "$CP_IP" "$MANAGER_IP"
     fi
     # Forward only the requested tenant's traffic. Existing policy is left to the host.
     ensure filter DOCKER-USER -i "$peer_iface" -s "$WORKER_IP/32" -d "$CP_IP/32" -p tcp --dport 6443 -j ACCEPT

@@ -241,6 +241,21 @@ class InstallerTests(unittest.TestCase):
             install.preflight(self.root)
         self.assertEqual((self.root/'etc/kubernetes/kubelet.conf').read_text(),'preserve')
 
+    def test_ubuntu_release_has_no_upper_limit_and_compares_versions_numerically(self):
+        (self.root/'etc').mkdir()
+        release = self.root/'etc/os-release'
+        for version in ['22.04', '24.04', '24.10', '26.04', '30.04']:
+            with self.subTest(version=version):
+                release.write_text('ID=ubuntu\nVERSION_ID="'+version+'"\n')
+                install.preflight(self.root)
+        for version in ['20.04', '23.10', 'unknown']:
+            release.write_text('ID=ubuntu\nVERSION_ID="'+version+'"\n')
+            with self.assertRaises(install.InstallError):
+                install.preflight(self.root)
+        release.write_text('ID=debian\nVERSION_ID="26.04"\n')
+        with self.assertRaises(install.InstallError):
+            install.preflight(self.root)
+
     def test_ambiguous_mutation_not_replayed(self):
         instance=object.__new__(install.Installer)
         instance.state={'steps':{'node':'started'}}

@@ -249,6 +249,9 @@ class Removal:
             if saved and self.docker(kind, saved['name']):
                 args = ['docker', 'rm', '-f', saved['name']] if kind == 'container' else ['docker', kind, 'rm', saved['name']]
                 install.command(args)
+        layout = self.m.path / 'peer-0.env'
+        if layout.exists():
+            self.m.logged(['bash', str(ROOT / 'scripts/configure-vxnip-manager-network.sh'), '--remove', str(layout)])
         self.mark(record, phase='complete')
         print('✅ Workload cluster and CP removed; NVKE management cluster is preserved.', flush=True)
 
