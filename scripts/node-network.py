@@ -41,9 +41,11 @@ def network_mode(profile):
         profile['managerIP']) in ipaddress.IPv4Network('100.64.0.0/10') else 'lan')
 
 
-def routed_path(address, call=None):
+def routed_path(address, call=None, source=None):
     call = call or run
-    paths = json.loads(call(['ip', '-j', '-4', 'route', 'get', address]))
+    args = ['ip', '-j', '-4', 'route', 'get', address]
+    if source: args += ['from', str(ipaddress.IPv4Address(source))]
+    paths = json.loads(call(args))
     if len(paths) != 1 or not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', paths[0].get('dev', '')) or \
             paths[0]['dev'] == 'lo' or paths[0].get('type', 'unicast') != 'unicast':
         raise ValueError('No usable user-provided route to ' + address)
@@ -55,7 +57,7 @@ def check_mixed_paths(profile, call=None, connect=None, source=None):
     budgets = []
     for address, port in ((profile['managerIP'], 30441), (profile['controlPlaneIP'], 6443)):
         try:
-            path = routed_path(address, call)
+            path = routed_path(address, call, source)
             link = json.loads(call(['ip', '-j', 'link', 'show', 'dev', path['dev']]))[0]
             budget = min(int(link['mtu']), int(path.get('mtu', link['mtu']))) - 100
             if budget < profile.get('podMTU', 1180):

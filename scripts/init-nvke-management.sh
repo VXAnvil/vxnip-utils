@@ -185,7 +185,9 @@ kubectl apply -f "$repo/config/crd"
 kubectl apply -f "$repo/config/crd/nvke"
 kubectl apply -f "$repo/config/rbac/capi.yaml"
 kubectl apply -f "$repo/config/rbac/nvke.yaml"
-kubectl apply -f "$repo/config/rbac/address-observer.yaml"
+if [[ -n ${VXNIP_NVKE_CONTROLLER_IMAGE:-} ]]; then
+    kubectl apply -f "$repo/config/rbac/address-observer.yaml"
+fi
 kubectl -n nvke-controller rollout status deployment/nvke-controller --timeout=180s
 
 install -d -m 0700 "$state/bin"
