@@ -1,0 +1,5 @@
+{
+  "schema": 1,
+  "controllerImage": "ghcr.io/vxanvil/cluster-api-provider-vxnip@sha256:eea44bde80dea3da9e4e925fd5eda57dbc0b79648042c2e6f75f9811e15df0e2",
+  "controllerRevision": "372c02bb71c7b3b540b784fd7928321d6800cb12"
+}

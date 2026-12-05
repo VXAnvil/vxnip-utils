@@ -1,0 +1,11 @@
+[Unit]
+Description=HostPort CNI chain for the VXNIP OVN local gateway
+After=local-fs.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/libexec/vxnip-ovn-portmap watch
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

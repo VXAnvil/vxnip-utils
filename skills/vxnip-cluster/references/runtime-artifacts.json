@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "sources": {
+    "provider": "5a6ac9fa0205a86e1d972691e6e2a647664a35d6",
+    "nvke": "2f31480b360cbd7fc9d9db7a6ba274a8d0fd5049"
+  },
+  "assets": {
+    "manager-amd64": {
+      "role": "manager",
+      "arch": "amd64",
+      "size": 1731752374,
+      "unpacked_size": 3224692544,
+      "sha256": "31e74f8834662ddc7400786640bbc1be0792bba83133290769cf9a542564a763",
+      "url": "https://github.com/VXAnvil/cluster-api-provider-vxnip/releases/download/runtime-v0.3.0-rc.3/vxnip-manager-amd64.tar.gz"
+    },
+    "node-amd64": {
+      "role": "node",
+      "arch": "amd64",
+      "size": 684636051,
+      "unpacked_size": 767941347,
+      "sha256": "464bfa641a25c550d023abeccc588dd622a95cf8e22bd4db6ad0dd8ba0928cb6",
+      "url": "https://github.com/VXAnvil/cluster-api-provider-vxnip/releases/download/runtime-v0.3.0-rc.3/vxnip-node-amd64.tar.gz"
+    },
+    "manager-arm64": {
+      "role": "manager",
+      "arch": "arm64",
+      "size": 1578792634,
+      "unpacked_size": 3083588560,
+      "sha256": "b9934d47750d3ad65e593d8b05113d4a5fd6148c512a99c2659b40e0941a179c",
+      "url": "https://github.com/VXAnvil/cluster-api-provider-vxnip/releases/download/runtime-v0.3.0-rc.3/vxnip-manager-arm64.tar.gz"
+    },
+    "node-arm64": {
+      "role": "node",
+      "arch": "arm64",
+      "size": 624485286,
+      "unpacked_size": 704193580,
+      "sha256": "eba43bae9d418d868ae0f2c10d5db95331253a4adbc1aefa6bf3ec3b597f087f",
+      "url": "https://github.com/VXAnvil/cluster-api-provider-vxnip/releases/download/runtime-v0.3.0-rc.3/vxnip-node-arm64.tar.gz"
+    }
+  }
+}
