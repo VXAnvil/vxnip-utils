@@ -280,6 +280,8 @@ def run_verification(path):
             current = json.loads(subprocess.check_output([*base,'get','node',expected['name'],'-o','json'],timeout=20))
             if current['metadata']['uid'] != expected['uid'] or current['spec']['providerID'] != expected['providerID']:
                 raise ValueError('Verification Node identity changed')
+            if not any(c['type']=='Ready' and c['status']=='True' for c in current.get('status',{}).get('conditions',[])):
+                raise ValueError('Verification Node is not Ready')
             if expected['uid'] == config['identity']['nodeUID'] and not any(
                     a['type']=='InternalIP' and a['address']==config['identity']['toIP'] for a in current.get('status',{}).get('addresses',[])):
                 raise ValueError('Verification worker address changed')

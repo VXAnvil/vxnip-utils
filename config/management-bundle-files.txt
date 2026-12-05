@@ -15,6 +15,7 @@ config/crd/nvke/infrastructure.cluster.x-k8s.io_vxnipmachines.yaml
 config/crd/nvke/infrastructure.cluster.x-k8s.io_vxnipmachinetemplates.yaml
 config/rbac/capi.yaml
 config/rbac/nvke.yaml
+config/rbac/address-observer.yaml
 deploy/vxnip/nvke-deploy.yaml
 deploy/vxnip/controller/overlay.yaml
 deploy/vxnip/controller/release.yaml
