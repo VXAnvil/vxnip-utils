@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = Path('/var/lib/vxnip-manager')
 OWNER = 'vxnip.nvke.dev/manager-installation'
 # A vxnip-utils commit whose install-node.sh matches install-node.sh.sha256.
-NODE_INSTALLER = 'https://raw.githubusercontent.com/VXAnvil/vxnip-utils/26319cb3f9d952418ff54643337d17c0dda4be4f/install-node.sh'
+NODE_INSTALLER = 'https://raw.githubusercontent.com/VXAnvil/vxnip-utils/a3a1bd7c96fdfafe8b6a0c6ac2d61d38786f898d/install-node.sh'
 
 
 def module(name, path):
