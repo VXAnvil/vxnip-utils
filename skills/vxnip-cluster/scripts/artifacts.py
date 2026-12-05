@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 ORIGIN = 'https://github.com/VXAnvil/vxnip-utils/releases/download/'
-# Runtimes up to runtime-v0.3.0-rc.2 were published from the provider repository.
+# Runtimes up to runtime-v0.3.0-rc.3 were published from the provider repository.
 LEGACY_ORIGIN = 'https://github.com/VXAnvil/cluster-api-provider-vxnip/releases/download/'
 
 

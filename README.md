@@ -67,7 +67,7 @@ CI runs these on GitHub-hosted runners and does not connect to real hosts or GPU
 
 Pushing a `runtime-v*` tag publishes native AMD64/ARM64 runtimes, and a `skill-v*` tag publishes the skill ZIP, from this repository. Both require a successful CI run for the exact tagged commit, from a `main` push or a manual run in this repository.
 
-Releases published before the split, up to `runtime-v0.3.0-rc.2` and `skill-v0.3.0-rc.5`, stay in the [provider repository](https://github.com/VXAnvil/cluster-api-provider-vxnip/releases), and their URLs keep working.
+Releases published before the split, up to `runtime-v0.3.0-rc.3` and `skill-v0.3.0-rc.5`, stay in the [provider repository](https://github.com/VXAnvil/cluster-api-provider-vxnip/releases), and their URLs keep working.
 
 ## License
 

@@ -80,20 +80,20 @@ sudo tar -C /usr/local -xzf "$go_archive"
 export PATH="/usr/local/go/bin:$root/tools:$PATH"
 go version
 
-git clone --depth 1 --branch runtime-v0.3.0-rc.2 \
+git clone --depth 1 --branch runtime-v0.3.0-rc.3 \
   https://github.com/VXAnvil/cluster-api-provider-vxnip.git provider
 git init nvke
 git -C nvke remote add origin https://github.com/dsx-ai-factory/nvke.git
 git -C nvke fetch --depth 1 origin 2f31480b360cbd7fc9d9db7a6ba274a8d0fd5049
 git -C nvke checkout --detach FETCH_HEAD
-test "$(git -C provider rev-parse HEAD)" = 1572417448776e3d22a25f4c4a98559a81aaabe2
+test "$(git -C provider rev-parse HEAD)" = 5a6ac9fa0205a86e1d972691e6e2a647664a35d6
 test -z "$(git -C provider status --porcelain --untracked-files=no)"
 test "$(git -C nvke rev-parse HEAD)" = 2f31480b360cbd7fc9d9db7a6ba274a8d0fd5049
 ```
 
 Use a new workspace directory. Stop if an output or checkout already exists; do not overwrite a different installation.
 
-These commands use the `runtime-v0.3.0-rc.2` Provider release, which was published before the installers and build scripts moved to vxnip-utils and still contains them. To build with a later vxnip-utils commit instead, check it out and let it fetch the provider files it pins:
+These commands use the `runtime-v0.3.0-rc.3` Provider release, which was published before the installers and build scripts moved to vxnip-utils and still contains them. To build with a later vxnip-utils commit instead, check it out and let it fetch the provider files it pins:
 
 ```bash
 git init utils

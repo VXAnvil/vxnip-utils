@@ -60,9 +60,9 @@ if [[ -n $utils_revision ]]; then
     [[ $provider_revision == "$pinned" ]] || { echo "Provider revision differs from the vxnip-utils pin $pinned." >&2; exit 1; }
     tooling=utils
 else
-    # Runtimes up to runtime-v0.3.0-rc.2 were built from one provider commit
+    # Runtimes up to runtime-v0.3.0-rc.3 were built from one provider commit
     # that also held this tooling.
-    provider_revision=${VXNIP_PROVIDER_REVISION:-1572417448776e3d22a25f4c4a98559a81aaabe2}
+    provider_revision=${VXNIP_PROVIDER_REVISION:-5a6ac9fa0205a86e1d972691e6e2a647664a35d6}
     tooling=provider
 fi
 [[ $provider_revision =~ ^[a-f0-9]{40}$ ]] || { echo 'Provider source requires an exact commit.' >&2; exit 1; }

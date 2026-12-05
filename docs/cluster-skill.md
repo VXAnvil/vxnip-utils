@@ -31,7 +31,7 @@ PY_VERIFY
 python3 -m zipfile -e vxnip-cluster.zip "$HOME/.agents/skills"
 ```
 
-Skill and runtime releases up to `skill-v0.3.0-rc.5` and `runtime-v0.3.0-rc.2` were published from the provider repository and stay there. Later releases are published from [vxnip-utils](https://github.com/VXAnvil/vxnip-utils/releases).
+Skill and runtime releases up to `skill-v0.3.0-rc.5` and `runtime-v0.3.0-rc.3` were published from the provider repository and stay there. Later releases are published from [vxnip-utils](https://github.com/VXAnvil/vxnip-utils/releases).
 
 This installs `vxnip-cluster/`; invoke `$vxnip-cluster` in Codex. For Claude Code, extract into `$HOME/.claude/skills` and invoke `/vxnip-cluster`. Back up an existing folder before replacing it, and complete interrupted runs with their exact original runtime and plan.
 
@@ -95,4 +95,4 @@ New local-gateway bare-metal installs persist scoped Docker forwarding recovery.
 
 ## Local-gateway HostPort
 
-The current skill pins the portmap-enabled `runtime-v0.3.0-rc.2` manager/node assets for new clusters. Node artifacts contain portmap 1.9.0 under the architecture-specific SHA-256 manifest; Docker control-plane images contain the same verified plugin and enabled CNI watcher. Fresh acceptance verifies localhost TCP, node-IP TCP and node-IP UDP on every node. No active cluster is upgraded by downloading this release. Keep older skill/plan/state/runtime directories intact. See [HostPort operations](hostport.md) and [validation scope](validation-hostport.md).
+The current skill pins the portmap-enabled `runtime-v0.3.0-rc.3` manager/node assets for new clusters. Node artifacts contain portmap 1.9.0 under the architecture-specific SHA-256 manifest; Docker control-plane images contain the same verified plugin and enabled CNI watcher. Fresh acceptance verifies localhost TCP, node-IP TCP and node-IP UDP on every node. No active cluster is upgraded by downloading this release. Keep older skill/plan/state/runtime directories intact. See [HostPort operations](hostport.md) and [validation scope](validation-hostport.md).
