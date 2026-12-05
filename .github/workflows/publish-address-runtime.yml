@@ -1,0 +1,65 @@
+name: Publish coordinated address runtime
+
+on:
+  push:
+    branches: ['**']
+    paths: ['config/nvke-address-source.json', '.github/workflows/publish-address-runtime.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    if: github.repository == 'VXAnvil/vxnip-utils' && github.event.deleted != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: tooling
+      - name: Read immutable companion source
+        id: pin
+        working-directory: tooling
+        run: |
+          python3 - <<'PY'
+          import json,os,re
+          pin=json.load(open('config/nvke-address-source.json'))
+          assert pin['repository']=='SENC275/nvke' and re.fullmatch('[a-f0-9]{40}',pin['commit'])
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              f.write('revision='+pin['commit']+'\n')
+          PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: SENC275/nvke
+          ref: ${{ steps.pin.outputs.revision }}
+          persist-credentials: false
+          path: nvke
+      - name: Verify the address observer from public source
+        working-directory: nvke/controller
+        env:
+          REVISION: ${{ steps.pin.outputs.revision }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          go test ./internal/controllers/nodeaddress
+      - uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003
+      - name: Authenticate to the repository registry
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Publish both architectures with source identity
+        env:
+          REVISION: ${{ steps.pin.outputs.revision }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-nvke-controller"
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$REVISION" \
+            --build-arg "GIT_VERSION=$REVISION" --tag "$image:$REVISION" \
+            --metadata-file "$RUNNER_TEMP/address-image.json" -f nvke/controller/Dockerfile nvke
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: address-runtime-digest
+          path: ${{ runner.temp }}/address-image.json
