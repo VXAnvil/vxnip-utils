@@ -251,11 +251,8 @@ def local_ip(host, port):
         sock.connect(address)
         result = sock.getsockname()[0]
     ip = ipaddress.IPv4Address(result)
-    if ip in ipaddress.IPv4Network('100.64.0.0/10'):
-        route = json.loads(subprocess.check_output(['ip', '-j', '-4', 'route', 'get', address[0]], text=True))
-        if len(route) != 1 or route[0].get('dev') != 'tailscale0':
-            raise InstallError('The selected shared IPv4 address must use tailscale0.')
-    elif not ip.is_global and not ip.is_private:
+    if not (ip.is_global or ip.is_private or ip in ipaddress.IPv4Network('100.64.0.0/10')) or \
+            ip.is_loopback or ip.is_link_local:
         raise InstallError("Cannot automatically select a routable local IPv4 address.")
     return result
 
@@ -673,15 +670,20 @@ WantedBy=multi-user.target
             self.verify_prepared()
         self.prepare_gpu()
         profile = self.tree / 'config/site-network.json'
-        if profile.exists() and ipaddress.IPv4Address(json.loads(profile.read_text())['managerIP']) in ipaddress.IPv4Network('100.64.0.0/10'):
+        network_profile = json.loads(profile.read_text()) if profile.exists() else {}
+        selected_network = network_profile.get('networkMode') or ('tailscale' if network_profile and
+            ipaddress.IPv4Address(network_profile['managerIP']) in ipaddress.IPv4Network('100.64.0.0/10') else 'lan')
+        if profile.exists() and selected_network == 'tailscale':
             say('Tailscale: approve the manager-advertised CP /32 route in the admin console if requested. Then rerun this same installer.')
             self.step('tailscale-route', 'Accepting and checking the Tailscale CP route',
                       lambda: self.run_command(['python3', str(self.tree / 'scripts/node-network.py'), 'connect',
-                                               '--profile', str(profile), '--manager-ip', socket.gethostbyname(urlsplit(self.server).hostname)]),
+                                               '--profile', str(profile), '--manager-ip', socket.gethostbyname(urlsplit(self.server).hostname),
+                                               '--node-ip', self.node_ip]),
                       replay_safe=True)
         if 'host' not in self.state['steps'] and profile.exists():
             self.run_command(['python3', str(self.tree / 'scripts/node-network.py'), 'check',
-                              '--profile', str(profile), '--manager-ip', socket.gethostbyname(urlsplit(self.server).hostname)])
+                              '--profile', str(profile), '--manager-ip', socket.gethostbyname(urlsplit(self.server).hostname),
+                              '--node-ip', self.node_ip])
         if self.reuse_prepared:
             self.verify_prepared()
         elif "node" not in self.state["steps"]:
@@ -970,7 +972,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server")
     parser.add_argument("--invite-file", type=Path)
-    parser.add_argument("--node-ip", help=argparse.SUPPRESS)
+    parser.add_argument("--node-ip", help='Locally assigned runtime IPv4 address; independent of the SSH installation target')
     parser.add_argument('--switch-manager', action='store_true', help='After normal release, retire the old connection and enroll with a new manager')
     parser.add_argument('--retire', action='store_true', help='After normal release, retire and back up the current connection locally')
     parser.add_argument('--state-dir', type=Path)

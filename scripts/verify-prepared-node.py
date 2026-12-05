@@ -11,6 +11,8 @@ import tempfile
 import time
 
 SOCKET = Path('/run/vxnip-nvke-containerd/containerd.sock')
+# Exact helper shipped by provider 5a6ac9f. Only idle reinstall may replace it.
+PREDECESSOR_HELPERS = {'e27be0a8fc190547e7e9aa3075b2bb65541ce47fbd01fe0b923bd9d5493b2125'}
 
 
 def protected(path):
@@ -46,10 +48,14 @@ def validate(artifacts, allow_active=False, start_runtime=False, host_root=Path(
              (artifacts / 'vxnip-portmap', installed('/opt/cni/bin/vxnip-portmap')),
              (root / 'scripts/ovn-portmap.py', installed('/usr/local/libexec/vxnip-ovn-portmap')),
              (root / 'config/vxnip-ovn-portmap.service', installed('/etc/systemd/system/vxnip-ovn-portmap.service'))]
+    helper_upgrade = None
     for expected, current in pairs:
         protected(current)
         if digest(expected) != digest(current):
-            raise ValueError('Prepared node binary differs from verified input: ' + str(current))
+            if current == installed('/usr/local/sbin/vxnip-kubeadm') and start_runtime and not allow_active and digest(current) in PREDECESSOR_HELPERS:
+                helper_upgrade = (expected,current)
+            else:
+                raise ValueError('Prepared node binary differs from verified input: ' + str(current))
     watcher = installed('/etc/systemd/system/vxnip-ovn-portmap.service')
     watcher_dropins = watcher.with_name(watcher.name + '.d')
     if start_runtime and (watcher_dropins.is_symlink() or (watcher_dropins.exists() and any(watcher_dropins.iterdir()))):
@@ -87,6 +93,21 @@ def validate(artifacts, allow_active=False, start_runtime=False, host_root=Path(
                           '/run/vxnip-nvke-containerd/containerd.sock --root ' + runtime_root + ' --state /run/vxnip-nvke-containerd/state'] or \
                 dropins.is_symlink() or (dropins.exists() and any(dropins.iterdir())):
             raise ValueError('Prepared runtime has custom service commands; it was not started')
+        if helper_upgrade:
+            expected,current = helper_upgrade
+            backup = current.with_name(current.name+'.before-address-recovery')
+            if backup.exists() and (backup.is_symlink() or digest(backup) != digest(current)):
+                raise ValueError('Previous helper backup differs; original helper is preserved')
+            if not backup.exists():
+                with backup.open('xb') as output:
+                    os.fchmod(output.fileno(),0o600); output.write(current.read_bytes()); output.flush(); os.fsync(output.fileno())
+            fd,temporary = tempfile.mkstemp(prefix='.vxnip-kubeadm-',dir=current.parent)
+            try:
+                with os.fdopen(fd,'wb') as output:
+                    os.fchmod(output.fileno(),0o755); output.write(expected.read_bytes()); output.flush(); os.fsync(output.fileno())
+                Path(temporary).replace(current)
+            finally:
+                Path(temporary).unlink(missing_ok=True)
         subprocess.run(['systemctl', 'start', unit.name], check=True)
     subprocess.run(['systemctl', 'is-active', '--quiet', unit.name], check=True)
     runtime_socket = installed(str(SOCKET))

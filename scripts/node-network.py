@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import time
 
@@ -15,8 +16,13 @@ PROGRAM = Path('/usr/local/libexec/vxnip-node-network')
 
 
 def validate(value):
-    if set(value) != {'schema', 'managerIP', 'controlPlaneIP', 'podCIDR'} or value['schema'] != 1:
+    required = {'schema', 'managerIP', 'controlPlaneIP', 'podCIDR'}
+    if not required <= set(value) or set(value) - required - {'networkMode', 'podMTU'} or value['schema'] != 1:
         raise ValueError('Unsupported site network profile')
+    if value.get('networkMode') not in (None, 'lan', 'tailscale', 'mixed'):
+        raise ValueError('Unsupported network mode')
+    if 'podMTU' in value and (type(value['podMTU']) is not int or not 576 <= value['podMTU'] <= 8900):
+        raise ValueError('Invalid Pod MTU')
     for key in ('managerIP', 'controlPlaneIP'):
         ip = ipaddress.IPv4Address(value[key])
         tailscale = key == 'managerIP' and ip in ipaddress.IPv4Network('100.64.0.0/10')
@@ -28,14 +34,57 @@ def validate(value):
     return value
 
 
+def network_mode(profile):
+    # Preserve old site profiles; new mixed sites never infer a network
+    # product from an address range (CGNAT can also belong to a company VPN).
+    return profile.get('networkMode') or ('tailscale' if ipaddress.IPv4Address(
+        profile['managerIP']) in ipaddress.IPv4Network('100.64.0.0/10') else 'lan')
+
+
+def routed_path(address, call=None):
+    call = call or run
+    paths = json.loads(call(['ip', '-j', '-4', 'route', 'get', address]))
+    if len(paths) != 1 or not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', paths[0].get('dev', '')) or \
+            paths[0]['dev'] == 'lo' or paths[0].get('type', 'unicast') != 'unicast':
+        raise ValueError('No usable user-provided route to ' + address)
+    return paths[0]
+
+
+def check_mixed_paths(profile, call=None, connect=None, source=None):
+    call, connect = call or run, connect or socket.create_connection
+    budgets = []
+    for address, port in ((profile['managerIP'], 30441), (profile['controlPlaneIP'], 6443)):
+        try:
+            path = routed_path(address, call)
+            link = json.loads(call(['ip', '-j', 'link', 'show', 'dev', path['dev']]))[0]
+            budget = min(int(link['mtu']), int(path.get('mtu', link['mtu']))) - 100
+            if budget < profile.get('podMTU', 1180):
+                raise ValueError('Route MTU cannot carry the selected OVN Pod MTU')
+            options = {'source_address': (str(ipaddress.IPv4Address(source)), 0)} if source else {}
+            with connect((address, port), timeout=5, **options):
+                pass
+            budgets.append(budget)
+        except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as error:
+            raise ValueError('Mixed-network path unavailable: ' + address + ':' + str(port) +
+                '. Provide routing/firewall access to the workload API and SPIRE; no routes or VPN settings were changed. ' +
+                'Inspect the route and MTU on this node.') from error
+    return min(budgets)
+
+
 def run(args):
     return subprocess.check_output(args, text=True, stderr=subprocess.PIPE, timeout=15).strip()
 
 
-def route(profile, call=run, check=False):
+def route(profile, call=None, check=False):
+    call = call or run
     manager, cp = profile['managerIP'], profile['controlPlaneIP']
+    mode = network_mode(profile)
+    if mode == 'mixed':
+        routed_path(manager, call)
+        routed_path(cp, call)
+        return  # Routing belongs to the user, including VPN/subnet-router paths.
     path = json.loads(call(['ip', '-j', '-4', 'route', 'get', manager]))
-    if ipaddress.IPv4Address(manager) in ipaddress.IPv4Network('100.64.0.0/10'):
+    if mode == 'tailscale':
         if len(path) != 1 or path[0].get('dev') != 'tailscale0' or path[0].get('gateway'):
             raise ValueError('The Tailscale manager must be reached through tailscale0')
         cp_path = json.loads(call(['ip', '-j', '-4', 'route', 'get', cp]))
@@ -122,6 +171,7 @@ def main():
     parser.add_argument('action', choices=['check', 'prepare', 'watch', 'connect'])
     parser.add_argument('--profile', type=Path)
     parser.add_argument('--manager-ip')
+    parser.add_argument('--node-ip', help='Bind mixed-network preflight to the selected runtime address')
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error('Run as the locally authorized root service')
@@ -130,7 +180,7 @@ def main():
         profile = validate(json.loads(args.profile.read_text()))
         if profile['managerIP'] != args.manager_ip:
             raise ValueError('Site profile differs from the authenticated manager address')
-        if args.action == 'connect' and ipaddress.IPv4Address(profile['managerIP']) in ipaddress.IPv4Network('100.64.0.0/10'):
+        if args.action == 'connect' and network_mode(profile) == 'tailscale':
             status = json.loads(run(['tailscale', 'status', '--json']))
             if status.get('BackendState') != 'Running':
                 raise ValueError('Sign in to Tailscale on this node before installing')
@@ -138,6 +188,10 @@ def main():
             if not prefs.get('RouteAll'):
                 run(['tailscale', 'set', '--accept-routes=true'])
         route(profile, check=True)
+        if network_mode(profile) == 'mixed':
+            budget = check_mixed_paths(profile, source=args.node_ip)
+            print('User-provided API/SPIRE paths reachable; OVN Pod MTU budget: ' + str(budget) +
+                  '. TCP preflight does not prove UDP/Pod connectivity.', flush=True)
         return
     if args.action == 'prepare':
         prepare(args.profile, args.manager_ip)

@@ -1,5 +1,6 @@
 """Exercise cold prepared-runtime reuse without running any host commands."""
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import socket
@@ -86,6 +87,27 @@ ExecStart=/opt/vxnip/runtime/bin/containerd --config /etc/vxnip-nvke/containerd.
         with self.assertRaisesRegex(ValueError,'binary differs'):
             prepared.validate(self.artifacts,start_runtime=True,host_root=self.host)
         self.assertFalse(self.started);self.assertEqual(kubelet.read_bytes(),b'unexpected binary')
+
+    def test_only_verified_predecessor_helper_is_upgraded_after_idle_checks(self):
+        current=self.put('usr/local/sbin/vxnip-kubeadm',b'known predecessor')
+        with patch.object(prepared,'PREDECESSOR_HELPERS',{hashlib.sha256(current.read_bytes()).hexdigest()}):
+            prepared.validate(self.artifacts,start_runtime=True,host_root=self.host)
+        self.assertEqual(current.read_bytes(),(ROOT/'scripts/vxnip-kubeadm').read_bytes())
+        self.assertEqual(current.with_name(current.name+'.before-address-recovery').read_bytes(),b'known predecessor')
+
+    def test_unknown_helper_is_not_upgraded_or_started(self):
+        current=self.put('usr/local/sbin/vxnip-kubeadm',b'custom administrator helper')
+        with self.assertRaisesRegex(ValueError,'binary differs'):
+            prepared.validate(self.artifacts,start_runtime=True,host_root=self.host)
+        self.assertEqual(current.read_bytes(),b'custom administrator helper');self.assertFalse(self.started)
+
+    def test_helper_upgrade_waits_for_all_remaining_binary_checks(self):
+        current=self.put('usr/local/sbin/vxnip-kubeadm',b'known predecessor')
+        self.put('usr/bin/kubelet',b'custom kubelet')
+        with patch.object(prepared,'PREDECESSOR_HELPERS',{hashlib.sha256(current.read_bytes()).hexdigest()}):
+            with self.assertRaisesRegex(ValueError,'binary differs'):
+                prepared.validate(self.artifacts,start_runtime=True,host_root=self.host)
+        self.assertEqual(current.read_bytes(),b'known predecessor');self.assertFalse(self.started)
 
     def test_custom_start_hook_is_not_executed(self):
         self.unit.write_text(self.unit.read_text()+'ExecStartPre=/usr/local/bin/custom\n')
