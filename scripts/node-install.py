@@ -278,6 +278,18 @@ def preflight(root=Path("/"), check_space=True):
     cni = root / "etc/cni/net.d"
     if cni.exists() and any(p.name != ".kubernetes-cni-keep" for p in cni.iterdir()):
         raise InstallError("Existing CNI configuration found. Check the current cluster ownership first.")
+    # The enrollment helper rejects these too. Detect old identities before
+    # reporting an installed Agent, while preserving all existing state.
+    old = ["etc/default/nke-agent", "etc/default/nvke-agent", "etc/nke/controller-ca.crt",
+           "etc/nvke/controller-ca.crt", "etc/spire-agent/agent.conf", "etc/spire-agent/initial-trust-bundle.pem",
+           "tmp/kubeadm-init-config.yaml", "tmp/kubeadm-join-config.yaml", "tmp/kubeadm-reset-config.yaml"]
+    for name in old:
+        p = root / name
+        if p.exists() or p.is_symlink():
+            raise InstallError('Previous NVKE/SPIRE state remains at ' + str(p) + '. Retire the old installation before enrollment; existing state is preserved.')
+    spire = root / 'var/lib/spire-agent'
+    if spire.is_symlink() or (spire.exists() and any(p.is_symlink() or not p.is_dir() for p in spire.rglob('*'))):
+        raise InstallError('Previous SPIRE identity remains in ' + str(spire) + '. Retire the old installation before enrollment; existing state is preserved.')
     if root == Path("/"):
         if subprocess.run(["systemd-detect-virt", "--container", "--quiet"], check=False).returncode == 0:
             raise InstallError("Install on a physical host or VM. System containers are not supported.")
