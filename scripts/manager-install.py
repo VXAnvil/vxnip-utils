@@ -299,7 +299,7 @@ class Manager:
             (ROOT / 'scripts/manager-install.py').read_bytes() + (ROOT / 'config/manager-install-runtime.json').read_bytes()).hexdigest()
         previous = self.state.get('recipeHash')
         if previous and previous != source:
-            if any(value == 'started' for value in self.state['steps'].values()):
+            if any(value == 'started' for value in self.state['steps'].values()) and not self.resume_native_image_import():
                 raise ValueError('Previous installation is incomplete. Continue with the original installer version; state is preserved.')
             if self.state['steps'].get('cluster') == 'complete':
                 # A subsequent installer updates its provider and bundle only.
@@ -308,6 +308,46 @@ class Manager:
                 self.state['steps'].pop('controller', None)
                 self.state['steps'].pop('management', None)
         self.state['recipeHash'] = source; self.save()
+
+    def resume_native_image_import(self):
+        """Resume one proven image-import failure before CAPI or allocations exist."""
+        steps=self.state['steps'];previous=self.state.get('recipeHash','')
+        if not re.fullmatch('[a-f0-9]{64}',previous) or steps.get('management')!='started' or \
+                any(v=='started' and k!='management' for k,v in steps.items()) or \
+                any(k in steps for k in ('cp-runtime','cp-agent','cluster')) or self.state.get('slots') or \
+                self.state.get('existing') or self.state.get('providerUpgrade'):
+            return False
+        prior=ROOT.parent/previous/'config/manager-install-runtime.json'
+        log=self.path/'install.log'
+        if prior.is_symlink() or not prior.is_file() or not log.is_file() or \
+                not (self.site/'creates-kind').is_file() or (self.site/'nvke-ready').exists() or \
+                (self.path/'management-receipt.json').exists():return False
+        try:
+            old=json.loads(prior.read_text());new=json.loads((ROOT/'config/manager-install-runtime.json').read_text())
+            if any(old.get(k)!=new.get(k) for k in ('controllerRevision','nvkeControllerRevision','nvkeControllerImage')) or \
+                    not new.get('nvkeControllerImages',{}).get(self.state['arch']):return False
+            text=log.read_text(errors='replace')
+            if not all(x in text for x in ('ERROR: failed to load image:', 'ctr: content digest sha256:',
+                    'Image: "vxnip-nvke-address:'+new['nvkeControllerRevision']+'"')):return False
+            name=self.state['name']+'-control-plane'
+            ids=command(['docker','ps','-aq','--no-trunc','--filter','label=io.x-k8s.kind.cluster='+self.state['name']]).stdout.split()
+            current=json.loads(command(['docker','inspect',name]).stdout)
+            if len(ids)!=1 or len(current)!=1 or ids[0]!=current[0]['Id'] or \
+                    current[0]['Config']['Labels'].get('io.x-k8s.kind.cluster')!=self.state['name'] or \
+                    current[0]['Config']['Labels'].get('io.x-k8s.kind.role')!='control-plane' or \
+                    self.k('config','current-context').strip()!='kind-'+self.state['name']:return False
+            pods=json.loads(self.k('get','pods','-A','-o','json'))['items']
+            if any(p['metadata']['namespace'] not in ('kube-system','local-path-storage') for p in pods) or \
+                    json.loads(self.k('get','pvc','-A','-o','json'))['items'] or \
+                    self.k('get','crd','clusters.cluster.x-k8s.io','--ignore-not-found','-o','name').strip():return False
+        except (KeyError,ValueError,OSError,RuntimeError,subprocess.SubprocessError):return False
+        receipt={'previousRecipe':previous,'kindContainerID':ids[0],'nativeImage':new['nvkeControllerImages'][self.state['arch']],
+                 'sourceRevision':new['nvkeControllerRevision'],'checkedAt':int(time.time())}
+        node.save(self.path/'management-image-import-recovery.json',receipt)
+        self.state['managementImageImportRecovery']=receipt
+        steps.pop('management');self.save()
+        print('Verified partial Kind image import before CAPI/allocation; resuming the original management initialization.',flush=True)
+        return True
 
     def k(self, *args, data=None):
         return command([str(self.bundle / 'bin/kubectl'), '--kubeconfig', str(self.site / 'management.kubeconfig'),
@@ -410,7 +450,10 @@ class Manager:
                          str(self.path / 'vxnip-controller'), self.state['address']], env=env)
         else:
             runtime = json.loads((ROOT / 'config/manager-install-runtime.json').read_text())
-            image = runtime.get('nvkeControllerImage')
+            native=runtime.get('nvkeControllerImages')
+            if native is not None and (not isinstance(native,dict) or set(native)!={'amd64','arm64'}):
+                raise ValueError('NVKE address runtime must pin both native architectures')
+            image = native[self.state['arch']] if native is not None else runtime.get('nvkeControllerImage')
             if image:
                 if not re.fullmatch(r'ghcr.io/vxanvil/vxnip-utils-nvke-controller@sha256:[0-9a-f]{64}',image) or \
                         not re.fullmatch(r'[0-9a-f]{40}',runtime.get('nvkeControllerRevision','')):

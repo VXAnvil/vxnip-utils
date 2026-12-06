@@ -39,7 +39,7 @@ class ManagerTests(unittest.TestCase):
         (value.site / 'agent-control/node-installer.tar.gz').write_bytes(b'verified bundle')
         (value.path / 'vxnip-controller').write_bytes(b'verified controller')
         value.state = {'steps': {'cluster': 'complete'}, 'workers': 1, 'name': 'vxnip-test', 'cluster': 'vxnip-w-test',
-                       'slots': {}, 'address': '192.168.50.10', 'networks': {'cp': '172.30.96.20', 'pod': '10.220.0.0/16'}}
+                       'slots': {}, 'arch':'amd64','address': '192.168.50.10', 'networks': {'cp': '172.30.96.20', 'pod': '10.220.0.0/16'}}
         value.nvke = Mock(side_effect=lambda *args: json.dumps([{'name': 'vxnip-w-test', 'id': 'cluster-id'}] if args[1] == 'clusters' else []))
         value.k = Mock(); value.save = Mock(); value.network_peer = Mock(); value.clear_installer_taint = Mock()
         return value
@@ -210,6 +210,15 @@ class ManagerTests(unittest.TestCase):
         env = value.logged.call_args.kwargs['env']
         self.assertEqual(env['VXNIP_BOOTSTRAP_TRANSPORT'], 'agent')
         self.assertIn('network.json', env['VXNIP_AGENT_NETWORK_PROFILE'])
+
+    def test_bootstrap_selects_a_native_manifest_instead_of_the_multiplatform_index(self):
+        pins=json.loads((ROOT/'config/manager-install-runtime.json').read_text())
+        for arch in ('amd64','arm64'):
+            value=self.fixture();value.bundle=self.root/'runtime';value.state.update(lan='192.168.50.0/24',arch=arch)
+            value.logged=Mock();value.bootstrap_management()
+            selected=value.logged.call_args.kwargs['env']['VXNIP_NVKE_CONTROLLER_IMAGE']
+            self.assertEqual(selected,pins['nvkeControllerImages'][arch])
+            self.assertNotEqual(selected,pins['nvkeControllerImage'])
 
     def test_upgrade_only_installs_agent_controller_without_initializing_kind(self):
         value = self.fixture(); value.bundle = self.root / 'runtime'; value.state.update(existing=True, lan='192.168.50.0/24')

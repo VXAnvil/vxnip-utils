@@ -121,6 +121,14 @@ automatically upgraded, and older runtimes without the observer fail the
 capability gate before cordon or address mutation. Do not mix installer versions
 or delete local state to bypass that gate.
 
+Kind receives the architecture-specific NVKE manifest rather than the release's
+multi-platform index, so importing a native image does not request absent layers
+from the other architecture. A prior failure at this exact image-import gate
+can resume with the original Kind container only after checking its ownership,
+unchanged controller source revisions, the recorded import error, no CAPI CRD,
+no business Pods/PVCs and no tenant/Agent allocation. Other interrupted management
+steps retain the original fail-closed behavior; do not clear their journals.
+
 ## Verification scope
 
 Offline checks cover mixed routing/MTU and source selection, authenticated
