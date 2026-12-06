@@ -1024,6 +1024,9 @@ WantedBy=multi-user.target
             print('Tailscale: approve ' + self.state['networks']['cp'] + '/32 for this manager in the admin console before installing workers.', flush=True)
         self.phase('cp-agent', 'Enrolling the CP Agent', self.enroll_cp, replay_safe=True)
         self.phase('cluster', 'Creating the workload control plane', self.create_cluster, replay_safe=True)
+        # Completed cluster creation also needs the current address-aware CNI template on upgrade.
+        with node.Activity('Checking the worker network configuration'):
+            self.configure_ovn()
         self.wait('Checking workload CP health', self.cp_ready)
         self.service()
         if container_snapshot(list(self.state.get('protectedContainers', {}))) != self.state.get('protectedContainers', {}):

@@ -49,6 +49,13 @@ class CoordinatorTests(unittest.TestCase):
         self.peer = {'metadata':{'name':'worker-b','uid':'peer-uid'},'spec':{'providerID':'vxnip://peer-allocation'},
             'status':{'conditions':[{'type':'Ready','status':'True'}]}}
         self.secrets = {}; self.events = []
+        self.ds = {'metadata':{'uid':'network-uid'},'spec':{'template':{'metadata':{'annotations':{recovery.CNI_MARKER:'v1'}},
+            'spec':{'containers':[{'name':'ovnkube-controller','env':[
+                {'name':'OVN_ENCAP_IP','valueFrom':{'fieldRef':{'fieldPath':'status.hostIP'}}},
+                {'name':'VXNIP_CONTROL_PLANE_IP','value':'172.30.96.20'}]}]}}}}
+        self.cni = [{'metadata':{'name':'ovn-old','uid':'old-pod','ownerReferences':[
+            {'kind':'DaemonSet','uid':'network-uid','controller':True}]},'spec':{'nodeName':'worker-a'},
+            'status':{'hostIP':'10.0.0.20','conditions':[{'type':'Ready','status':'True'}]}}]
         self.m = object.__new__(installer.Manager)
         self.m.path = self.root; self.m.bundle = self.root/'bundle'
         self.m.state = {'name':'vxnip-test','cluster':'tenant','address':'10.0.0.10','networkMode':'mixed',
@@ -73,6 +80,13 @@ class CoordinatorTests(unittest.TestCase):
 
     def api(self,workload,*args,**kwargs):
         self.events.append(('workload' if workload else 'management',args))
+        if args[:2] == ('delete','--raw'):
+            options = json.loads(kwargs['data'])
+            uid = options['preconditions']['uid']
+            self.assertEqual(options['gracePeriodSeconds'],1)
+            self.assertTrue(args[2].endswith('/'+next(p for p in self.cni if p['metadata']['uid']==uid)['metadata']['name']))
+            self.cni = [p for p in self.cni if p['metadata']['uid']!=uid]
+            return '{}'
         if args[:2] == ('create','-f'):
             value = json.loads(kwargs['data']); value['data'] = {k:base64.b64encode(v.encode()).decode() for k,v in value.pop('stringData').items()}
             self.secrets[value['metadata']['name']] = value; return json.dumps(value)
@@ -81,6 +95,8 @@ class CoordinatorTests(unittest.TestCase):
             if resource.startswith('vxnipmachine.'): value = self.infra
             elif resource.startswith('machines.'): value = self.parent
             elif resource == 'nodes': value = {'items':[self.worker,self.peer]}
+            elif resource == 'daemonset': value = self.ds
+            elif resource == 'pods': value = {'items':self.cni}
             elif resource == 'vxniphosts': value = {'items':[self.host,*getattr(self,'other_hosts',[])]}
             elif resource == 'secrets': value = {'items':list(self.secrets.values())}
             elif resource == 'secret': value = self.secrets.get(args[2])
@@ -121,6 +137,14 @@ class CoordinatorTests(unittest.TestCase):
         self.step(); self.assertEqual(record['phase'],'node')
         self.step(); self.assertEqual(record['phase'],'node')
         self.worker['status']['addresses'][0]['address']='10.0.0.30'
+        self.step(); self.assertEqual(record['phase'],'dataplane')
+        self.step(); self.assertEqual(record['oldNetworkPods'],['old-pod'])
+        self.step(); self.assertFalse(self.cni)
+        self.step(); self.assertEqual(record['phase'],'dataplane')
+        self.cni = [{'metadata':{'name':'ovn-new','uid':'new-pod','ownerReferences':[
+            {'kind':'DaemonSet','uid':'network-uid','controller':True}]},'spec':{'nodeName':'worker-a'},
+            'status':{'hostIP':'10.0.0.30','conditions':[{'type':'Ready','status':'True'}]}}]
+        self.worker['metadata']['annotations']['k8s.ovn.org/node-encap-ips']='["10.0.0.30"]'
         self.step(); self.assertEqual(record['phase'],'network')
         self.step(); self.assertEqual(record['phase'],'network')
         self.assertEqual(self.host['spec']['nodeIP'],'10.0.0.20')
@@ -140,6 +164,34 @@ class CoordinatorTests(unittest.TestCase):
         self.assertTrue((directory/'old-network/peer-1.env').exists())
         self.assertIn('10.0.0.30',(self.root/'peer-1.env').read_text())
         self.assertFalse(self.step())
+
+    def test_missing_network_contract_blocks_before_cordon(self):
+        self.ds['spec']['template']['metadata']['annotations']={}
+        with self.assertRaisesRegex(ValueError,'Address-aware OVN'): self.step()
+        self.assertFalse(self.worker['spec'].get('unschedulable',False))
+        self.assertFalse(any(e[0]=='network' for e in self.events))
+
+    def test_changed_network_owner_or_foreign_cni_pod_is_never_deleted(self):
+        self.step(); record=self.m.state['addressRecoveries']['worker-1']; record['phase']='dataplane'
+        self.ds['metadata']['uid']='replacement'
+        with self.assertRaisesRegex(ValueError,'network owner changed'): self.step()
+        self.ds['metadata']['uid']='network-uid'; self.cni[0]['metadata']['ownerReferences'][0]['uid']='foreign'
+        with self.assertRaisesRegex(ValueError,'different network owner'): self.step()
+        self.assertFalse(any(e[1][:2]==('delete','--raw') for e in self.events))
+
+    def test_replacement_cni_must_have_new_ip_and_encapsulation_before_probes(self):
+        self.step(); record=self.m.state['addressRecoveries']['worker-1']; record['phase']='dataplane'
+        self.step(); self.step()
+        self.cni=[{'metadata':{'name':'new','uid':'new','ownerReferences':[
+            {'kind':'DaemonSet','uid':'network-uid','controller':True}]},'spec':{'nodeName':'worker-a'},
+            'status':{'hostIP':'10.0.0.20','conditions':[{'type':'Ready','status':'True'}]}}]
+        self.step(); self.assertEqual(record['phase'],'dataplane')
+        self.cni[0]['status']['hostIP']='10.0.0.30'
+        self.step(); self.assertEqual(record['phase'],'dataplane')
+        self.worker['metadata']['annotations']['k8s.ovn.org/node-encap-ips']='["10.0.0.30"]'
+        self.step(); self.assertEqual(record['phase'],'network')
+        deletes=[e for e in self.events if e[1][:2]==('delete','--raw')]
+        self.assertEqual(len(deletes),1)
 
     def test_missing_nvke_capability_leaves_node_and_network_untouched(self):
         self.infra['metadata']['annotations'] = {}

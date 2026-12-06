@@ -18,7 +18,7 @@ FILES = [*node_pack.FILES, 'scripts/manager-install.py', 'scripts/manager-upgrad
          'skills/vxnip-cluster/scripts/service-check.sh',
          'scripts/node-install.py', 'scripts/package-node-installer.py', 'scripts/init-nvke-management.sh',
          'scripts/install-agent-manager.sh', 'scripts/configure-vxnip-manager-network.sh',
-         'scripts/configure-nvke-baremetal-ovn.sh', 'config/manager-install-runtime.json', 'config/nvke-address-source.json',
+         'scripts/configure-nvke-baremetal-ovn.sh', 'scripts/ovn-local-gateway.sh', 'config/manager-install-runtime.json', 'config/nvke-address-source.json',
          'config/rbac/capi.yaml', 'config/rbac/nvke.yaml', 'config/rbac/address-observer.yaml',
          'skills/vxnip-cluster/references/runtime-artifacts.json',
          'skills/vxnip-cluster/scripts/artifacts.py', 'skills/vxnip-cluster/scripts/images.py',

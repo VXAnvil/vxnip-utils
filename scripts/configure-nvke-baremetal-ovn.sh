@@ -8,9 +8,23 @@ fi
 mode=$1
 kubeconfig=$2
 expected_api=$3
+script_dir=$(dirname "$(realpath "$0")")
+control_plane_ip=$(python3 - "$expected_api" <<'PY'
+import ipaddress,sys
+from urllib.parse import urlsplit
+value=urlsplit(sys.argv[1])
+if value.port!=6443:raise SystemExit('Expected the owned workload API on TCP 6443')
+print(ipaddress.IPv4Address(value.hostname))
+PY
+)
 kubectl_args=(--kubeconfig "$kubeconfig")
 actual_api=$(kubectl "${kubectl_args[@]}" config view --minify -o jsonpath='{.clusters[0].cluster.server}')
 [[ $actual_api == "$expected_api" ]] || { echo "Workload API mismatch: $actual_api" >&2; exit 1; }
+api_service_ip=$(kubectl "${kubectl_args[@]}" -n default get service kubernetes -o jsonpath='{.spec.clusterIP}')
+python3 - "$api_service_ip" <<'PYIP'
+import ipaddress,sys
+ipaddress.IPv4Address(sys.argv[1])
+PYIP
 kubectl_args+=(-n ovn-kubernetes)
 
 
@@ -24,18 +38,24 @@ jq -e '(.spec.updateStrategy.type == "OnDelete" or .spec.updateStrategy.type == 
         any(.env[]; .name=="OVN_GATEWAY_MODE" and .value=="shared"))' "$dir/original.json" >/dev/null ||
     { echo "Expected the OVN 2.4.2 shared-gateway DaemonSet." >&2; exit 1; }
 
-jq --arg key 'vxnip.nvke.dev/gateway' '
+jq --arg key 'vxnip.nvke.dev/gateway' --arg cp "$control_plane_ip" --arg vip "$api_service_ip" \
+   --rawfile gateway "$script_dir/ovn-local-gateway.sh" '
     {apiVersion, kind, metadata:{name:"ovnkube-node-vxnip-baremetal", namespace:.metadata.namespace}, spec}
     | .spec.selector.matchLabels.app = .metadata.name
     | .spec.template.metadata.labels.app = .metadata.name
     | .spec.template.spec.nodeSelector[$key] = "local"
+    | .spec.template.metadata.annotations["vxnip.nvke.dev/address-aware-network"] = "v1"
     | .spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions
         |= map(select(.key != $key))
     | (.spec.template.spec.containers[] | select(.name == "ovnkube-controller")) |= (
-        .command = ["/bin/bash","-ec","until ovs-vsctl --timeout=15 --may-exist add-br br-ex; do sleep 1; done; ip address replace 10.44.0.1/32 dev br-ex; ip link set br-ex up; exec /root/ovnkube.sh ovnkube-controller-with-node"]
-        | .env |= (map(select(.name != "OVN_GATEWAY_MODE" and .name != "OVN_GATEWAY_OPTS" and .name != "OVNKUBE_POD_HOST_PORT_ENABLE"))
+        .command = ["/bin/bash","-ec",$gateway+"\nuntil ovs-vsctl --timeout=15 --may-exist add-br br-ex; do sleep 1; done; ip address replace 10.44.0.1/32 dev br-ex; ip link set br-ex up; exec /root/ovnkube.sh ovnkube-controller-with-node"]
+        | .lifecycle.preStop.exec.command = ["/bin/bash","-ec",$gateway,"vxnip-gateway","remove"]
+        | .env |= (map(select(.name != "OVN_GATEWAY_MODE" and .name != "OVN_GATEWAY_OPTS" and .name != "OVNKUBE_POD_HOST_PORT_ENABLE" and .name != "OVN_ENCAP_IP" and .name != "VXNIP_CONTROL_PLANE_IP" and .name != "VXNIP_API_SERVICE_IP"))
           + [{name:"OVN_GATEWAY_MODE",value:"local"},
              {name:"OVN_GATEWAY_OPTS",value:"--gateway-interface=br-ex --allow-no-uplink"},
+             {name:"VXNIP_CONTROL_PLANE_IP",value:$cp},
+             {name:"VXNIP_API_SERVICE_IP",value:$vip},
+             {name:"OVN_ENCAP_IP",valueFrom:{fieldRef:{apiVersion:"v1",fieldPath:"status.hostIP"}}},
              {name:"OVNKUBE_POD_HOST_PORT_ENABLE",value:"false"}])
     )
 ' "$dir/original.json" >"$dir/baremetal.json"

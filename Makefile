@@ -38,6 +38,7 @@ test:
 	$(PYTHON) scripts/test_prepared_reinstall.py
 	$(PYTHON) scripts/test_mixed_network.py
 	$(PYTHON) scripts/test_manager_address_recovery.py
+	$(PYTHON) scripts/test_ovn_local_gateway.py
 	$(PYTHON) scripts/test_manager_network_remove.py
 	$(PYTHON) scripts/test_identity_recovery.py
 	$(PYTHON) scripts/test_vxnip_network.py

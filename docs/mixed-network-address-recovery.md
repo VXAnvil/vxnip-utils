@@ -92,8 +92,11 @@ With the matching Provider, node helper, manager coordinator and NVKE observer:
 4. Send a claim-bound Agent task. Its local helper changes only the owned kubelet
    address files and restarts kubelet using durable checkpoints. It never runs
    kubeadm reset, removes an identity, touches models or reinstalls GPU software.
-5. Wait for the **same** Node UID to report the new InternalIP and Ready. Run
-   temporary, small Pod checks for bidirectional HTTP and Service DNS/HTTP.
+5. Wait for the **same** Node UID to report the new InternalIP and Ready. Refresh
+   only that worker's OVN DaemonSet Pod, with its original owner and Pod UID as
+   deletion preconditions. Wait for a replacement Ready Pod, the new host IP and
+   matching OVN encapsulation annotation before running temporary, small Pod
+   checks for bidirectional HTTP and Service DNS/HTTP.
 6. Mark the generation Verified, then update Host spec. Admission still rejects
    an allocated address change lacking that exact original-claim proof. Archive
    old peer rules, install the new scoped peer and restore scheduling only if
@@ -120,6 +123,16 @@ unchanged charts, profiles and tools. Existing installed clusters/Agents are not
 automatically upgraded, and older runtimes without the observer fail the
 capability gate before cordon or address mutation. Do not mix installer versions
 or delete local state to bypass that gate.
+
+The owned bare-metal OVN template explicitly selects `status.hostIP` for its
+Geneve endpoint, overriding an old cached OVS address. Its host API Service path
+uses two narrowly scoped NAT rules: the Kubernetes API Service VIP on TCP 443
+to this site's CP on TCP 6443, and that path's local gateway source to the
+selected node address. Pod Service forwarding, other destinations and firewall
+policies are unchanged. The CNI stop hook removes its exact rules. Reinstalling
+the manager updates the template; existing `OnDelete` Pods remain in place
+until an explicitly authorized refresh or address recovery. Missing matching
+network configuration or a replaced DaemonSet blocks recovery before cordon.
 
 Kind prefetches the architecture-specific NVKE manifest directly into its
 containerd, avoiding Docker export metadata and absent layers from the other

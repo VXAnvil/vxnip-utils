@@ -73,6 +73,7 @@ scripts/trust-host-key.py
 scripts/vxnip-kubeadm
 scripts/configure-nvke-lab-host-recovery.sh
 scripts/configure-nvke-baremetal-ovn.sh
+scripts/ovn-local-gateway.sh
 scripts/ovn-portmap.py
 scripts/fetch-ovn-portmap.py
 scripts/configure-vxnip-manager-network.sh

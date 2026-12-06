@@ -17,6 +17,9 @@ CAPABLE = 'nvke.nvidia.com/address-recovery-capable'
 REQUEST = 'vxnip.nvke.dev/address-change'
 OBSERVED = 'nvke.nvidia.com/address-observed'
 NODE_MARKER = 'vxnip.nvke.dev/address-recovery'
+CNI_NAME = 'ovnkube-node-vxnip-baremetal'
+CNI_NAMESPACE = 'ovn-kubernetes'
+CNI_MARKER = 'vxnip.nvke.dev/address-aware-network'
 
 
 def decoded(secret, key):
@@ -151,6 +154,47 @@ class Recovery:
             self.save(attempt=self.record.get('attempt',1)+1); return False
         return phase == 'Complete'
 
+    def network_owner(self):
+        ds = json.loads(self.m.w('get','daemonset',CNI_NAME,'-n',CNI_NAMESPACE,'-o','json'))
+        template = ds['spec']['template']
+        controllers = [c for c in template['spec']['containers'] if c['name']=='ovnkube-controller']
+        env = {v['name']:v for v in controllers[0].get('env',[])} if len(controllers)==1 else {}
+        field = env.get('OVN_ENCAP_IP',{}).get('valueFrom',{}).get('fieldRef',{})
+        if ds['metadata'].get('deletionTimestamp') or template['metadata'].get('annotations',{}).get(CNI_MARKER)!='v1' or \
+                field.get('fieldPath')!='status.hostIP' or env.get('VXNIP_CONTROL_PLANE_IP',{}).get('value')!=self.m.state['networks']['cp']:
+            raise ValueError('Address-aware OVN configuration is required before worker address recovery')
+        if self.record and self.record['phase']!='complete' and self.record.get('networkOwnerUID')!=ds['metadata']['uid']:
+            raise ValueError('Original worker network owner changed; recovery checkpoint is preserved')
+        return ds['metadata']['uid']
+
+    def refresh_network(self):
+        owner = self.network_owner()
+        pods = json.loads(self.m.w('get','pods','-n',CNI_NAMESPACE,'-l','app='+CNI_NAME,
+            '--field-selector','spec.nodeName='+self.worker['metadata']['name'],'-o','json'))['items']
+        for pod in pods:
+            refs = [o for o in pod['metadata'].get('ownerReferences',[]) if o.get('controller')]
+            if pod['spec'].get('nodeName')!=self.worker['metadata']['name'] or len(refs)!=1 or \
+                    refs[0].get('kind')!='DaemonSet' or refs[0].get('uid')!=owner:
+                raise ValueError('Worker CNI Pod has a different network owner; no Pod was deleted')
+        if 'oldNetworkPods' not in self.record:
+            # Persist UIDs before deletion so a resumed pass cannot delete the replacement.
+            self.save(oldNetworkPods=[p['metadata']['uid'] for p in pods]); return False
+        for pod in pods:
+            if pod['metadata']['uid'] not in self.record['oldNetworkPods']: continue
+            if not pod['metadata'].get('deletionTimestamp'):
+                options = {'apiVersion':'v1','kind':'DeleteOptions','gracePeriodSeconds':1,
+                           'preconditions':{'uid':pod['metadata']['uid']}}
+                self.m.w('delete','--raw','/api/v1/namespaces/'+CNI_NAMESPACE+'/pods/'+pod['metadata']['name'],
+                         '-f','-',data=json.dumps(options))
+            return False
+        if len(pods)!=1: return False
+        pod = pods[0]
+        try: encaps = json.loads(self.worker['metadata'].get('annotations',{}).get('k8s.ovn.org/node-encap-ips','[]'))
+        except (ValueError,TypeError): return False
+        return not pod['metadata'].get('deletionTimestamp') and pod.get('status',{}).get('hostIP')==self.record['toIP'] and \
+            any(c['type']=='Ready' and c['status']=='True' for c in pod.get('status',{}).get('conditions',[])) and \
+            encaps==[self.record['toIP']]
+
     def verify_network(self):
         receipt = self.directory/'network-result.json'
         identity = {k:self.record[k] for k in ('id','ownerUID','nodeUID','fromIP','toIP')}
@@ -222,9 +266,11 @@ class Recovery:
                 'vxnip.nvke.dev/agent-host='+self.host['metadata']['name'],'-o','json'))['items']
             if any(decoded(t,'phase') in ('Pending','Running') for t in tasks):
                 self.message('Waiting for the original Agent operation before address recovery'); return True
+            network_owner = self.network_owner()
             self.record = {'id':secrets.token_hex(16),'hostUID':self.host['metadata']['uid'],'ownerUID':claim['uid'],
                            'nodeUID':self.worker['metadata']['uid'],'fromIP':self.host['spec']['nodeIP'],'toIP':target,
-                           'phase':'prepare','wasUnschedulable':self.worker['spec'].get('unschedulable',False),'attempt':1}
+                           'phase':'prepare','wasUnschedulable':self.worker['spec'].get('unschedulable',False),'attempt':1,
+                           'networkOwnerUID':network_owner}
             layout = self.m.path/('peer-'+str(self.index)+'.env')
             if layout.is_symlink() or not layout.is_file(): raise ValueError('Original worker peer layout is missing')
             self.record['oldNetworkSHA256'] = hashlib.sha256(layout.read_bytes()).hexdigest()
@@ -244,7 +290,9 @@ class Recovery:
         elif phase == 'node':
             if any(a['type']=='InternalIP' and a['address']==target for a in self.worker.get('status',{}).get('addresses',[])) and \
                     any(c['type']=='Ready' and c['status']=='True' for c in self.worker.get('status',{}).get('conditions',[])):
-                self.save('network')
+                self.save('dataplane')
+        elif phase == 'dataplane':
+            if self.refresh_network(): self.save('network')
         elif phase == 'network':
             if self.verify_network(): self.host_phase('Verified'); self.save('commit')
         elif phase == 'commit':
