@@ -127,6 +127,15 @@ On success the console reports the registered Host name. This means inventory is
 
 Installation state and logs are root-only under `/var/lib/vxnip-installer`. Re-running the same command after a network failure automatically reads the saved address and invitation, preserves identity and completed steps, and resumes verified partial downloads. Progress shows MiB and, when known, a percentage. A replacement invitation for the same manager keeps the same local credential and downloads. Manager bundle builds are reproducible; if the bundle changes after privileged preparation began, the installer retains its original verified cached bundle. An interrupted privileged preparation is left for inspection instead of blindly replayed; the error identifies the private log.
 
+If the system filesystem has less than 10 GiB free, a fresh preparation places
+the isolated containerd data in the root-protected `.vxnip-node-runtime` sibling
+of the selected installation directory. That filesystem must have at least
+10 GiB free. The choice is saved before preparation and reused on retry; an
+already prepared or interrupted runtime keeps its original location. Runtime
+data stays outside the installation journal, so retirement does not move an
+active runtime path while archiving that journal. Shared Docker/containerd
+storage is unchanged.
+
 On an already registered node, the same command checks both the local service and its authenticated, recent manager heartbeat. It enables/starts a stopped Agent and waits for a new heartbeat. An unreachable manager or revoked identity produces an actionable failure while retaining the original identity and allocation. Online-status checks do not update inventory or dispatch pending tasks. Never delete installer or Agent state to bypass an existing allocation. Only one installer can run on a machine at a time.
 
 ### Automatic NVIDIA dependencies
