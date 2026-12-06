@@ -10,7 +10,7 @@ manager=importlib.util.module_from_spec(spec);spec.loader.exec_module(manager)
 
 class CacheReuseTests(unittest.TestCase):
     def setUp(self):
-        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name)
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name).resolve()
         self.m=object.__new__(manager.Manager);self.m.path=self.root/'vxnip-new';self.m.bundle=self.m.path/'work/management-runtime'
         self.source=self.m.path/'work/management-bundle';self.source.mkdir(parents=True);self.m.bundle.mkdir()
         self.m.state={'arch':'amd64','machineID':'local'};self.m.save=Mock()
@@ -23,6 +23,7 @@ class CacheReuseTests(unittest.TestCase):
         for p in (self.source/'images.tar',self.oldsource/'images.tar'):p.write_bytes(payload)
         os.link(self.source/'images.tar',self.m.bundle/'images.tar')
         (self.source/'SHA256SUMS').write_text(sha+'  images.tar\n')
+        (self.oldsource/'SHA256SUMS').write_text(sha+'  images.tar\n')
         self.model=self.root/'models.safetensors';self.model.write_bytes(b'precious weights');self.model_inode=self.model.stat().st_ino
 
     def run_reuse(self):self.m.reuse_retired_runtime_cache(minimum_size=1)
@@ -50,5 +51,21 @@ class CacheReuseTests(unittest.TestCase):
         before=(self.source/'images.tar').stat().st_ino
         with self.assertRaisesRegex(ValueError,'cache changed'):self.run_reuse()
         self.assertEqual((self.source/'images.tar').stat().st_ino,before)
+
+    def test_low_disk_evicts_only_retired_verified_public_images(self):
+        oldruntime=self.archive/'work/management-runtime';oldruntime.mkdir()
+        os.link(self.oldsource/'images.tar',oldruntime/'images.tar')
+        private=self.archive/'identity.json';private.write_text('private retirement receipt')
+        self.m.release_retired_public_images(reserve=10**30)
+        self.assertFalse((self.oldsource/'images.tar').exists());self.assertFalse((oldruntime/'images.tar').exists())
+        self.assertTrue((self.source/'images.tar').exists());self.assertTrue((self.m.bundle/'images.tar').exists())
+        self.assertEqual(private.read_text(),'private retirement receipt');self.assertEqual(self.model.stat().st_ino,self.model_inode)
+        self.assertTrue((self.archive/'public-image-cache-release.json').exists())
+
+    def test_current_shared_images_and_modified_retired_bytes_are_never_evicted(self):
+        self.run_reuse();self.m.release_retired_public_images(reserve=10**30)
+        self.assertTrue((self.oldsource/'images.tar').exists())
+        (self.oldsource/'images.tar').unlink();(self.oldsource/'images.tar').write_bytes(b'unknown modified archive')
+        self.m.release_retired_public_images(reserve=10**30);self.assertTrue((self.oldsource/'images.tar').exists())
 
 if __name__=='__main__':unittest.main()

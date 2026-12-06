@@ -299,7 +299,7 @@ class Manager:
             (ROOT / 'scripts/manager-install.py').read_bytes() + (ROOT / 'config/manager-install-runtime.json').read_bytes()).hexdigest()
         previous = self.state.get('recipeHash')
         if previous and previous != source:
-            if any(value == 'started' for value in self.state['steps'].values()) and not self.resume_native_image_import():
+            if any(value == 'started' for value in self.state['steps'].values()) and not self.resume_initial_management_failure():
                 raise ValueError('Previous installation is incomplete. Continue with the original installer version; state is preserved.')
             if self.state['steps'].get('cluster') == 'complete':
                 # A subsequent installer updates its provider and bundle only.
@@ -309,8 +309,8 @@ class Manager:
                 self.state['steps'].pop('management', None)
         self.state['recipeHash'] = source; self.save()
 
-    def resume_native_image_import(self):
-        """Resume one proven image-import failure before CAPI or allocations exist."""
+    def resume_initial_management_failure(self):
+        """Resume recognized bootstrap failures before NVKE or allocations exist."""
         steps=self.state['steps'];previous=self.state.get('recipeHash','')
         if not re.fullmatch('[a-f0-9]{64}',previous) or steps.get('management')!='started' or \
                 any(v=='started' and k!='management' for k,v in steps.items()) or \
@@ -327,8 +327,10 @@ class Manager:
             if any(old.get(k)!=new.get(k) for k in ('controllerRevision','nvkeControllerRevision','nvkeControllerImage')) or \
                     not new.get('nvkeControllerImages',{}).get(self.state['arch']):return False
             text=log.read_text(errors='replace')
-            if not all(x in text for x in ('ERROR: failed to load image:', 'ctr: content digest sha256:',
-                    'Image: "vxnip-nvke-address:'+new['nvkeControllerRevision']+'"')):return False
+            missing_home=text.rstrip().endswith('/nvke/deploy/nvke-deploy.sh: line 44: HOME: unbound variable')
+            image_failure=all(x in text for x in ('ERROR: failed to load image:', 'ctr: content digest sha256:',
+                    'Image: "vxnip-nvke-address:'+new['nvkeControllerRevision']+'"'))
+            if not missing_home and not image_failure:return False
             name=self.state['name']+'-control-plane'
             ids=command(['docker','ps','-aq','--no-trunc','--filter','label=io.x-k8s.kind.cluster='+self.state['name']]).stdout.split()
             current=json.loads(command(['docker','inspect',name]).stdout)
@@ -337,16 +339,23 @@ class Manager:
                     current[0]['Config']['Labels'].get('io.x-k8s.kind.role')!='control-plane' or \
                     self.k('config','current-context').strip()!='kind-'+self.state['name']:return False
             pods=json.loads(self.k('get','pods','-A','-o','json'))['items']
-            if any(p['metadata']['namespace'] not in ('kube-system','local-path-storage') for p in pods) or \
-                    json.loads(self.k('get','pvc','-A','-o','json'))['items'] or \
-                    self.k('get','crd','clusters.cluster.x-k8s.io','--ignore-not-found','-o','name').strip():return False
+            allowed={'kube-system','local-path-storage'}
+            if missing_home:allowed.update(('cert-manager','capi-system','capi-kubeadm-bootstrap-system','capi-kubeadm-control-plane-system'))
+            if any(p['metadata']['namespace'] not in allowed for p in pods) or \
+                    json.loads(self.k('get','pvc','-A','-o','json'))['items']:return False
+            capi=self.k('get','crd','clusters.cluster.x-k8s.io','--ignore-not-found','-o','name').strip()
+            if capi:
+                if not missing_home:return False
+                for resource in ('clusters.cluster.x-k8s.io','machines.cluster.x-k8s.io'):
+                    if json.loads(self.k('get',resource,'-A','-o','json'))['items']:return False
         except (KeyError,ValueError,OSError,RuntimeError,subprocess.SubprocessError):return False
         receipt={'previousRecipe':previous,'kindContainerID':ids[0],'nativeImage':new['nvkeControllerImages'][self.state['arch']],
-                 'sourceRevision':new['nvkeControllerRevision'],'checkedAt':int(time.time())}
+                 'sourceRevision':new['nvkeControllerRevision'],'checkedAt':int(time.time()),
+                 'failure':'missing-deploy-state-directory' if missing_home else 'native-image-import'}
         node.save(self.path/'management-image-import-recovery.json',receipt)
         self.state['managementImageImportRecovery']=receipt
         steps.pop('management');self.save()
-        print('Verified partial Kind image import before CAPI/allocation; resuming the original management initialization.',flush=True)
+        print('Verified known bootstrap failure before NVKE/allocation; resuming the original management initialization.',flush=True)
         return True
 
     def k(self, *args, data=None):
@@ -472,6 +481,40 @@ class Manager:
             self.state['runtimeCacheReuse']={'archive':archive.name,'linkedFiles':len(planned),'sharedBytes':sum(shared.values())};self.save()
             print('Reused checksum-verified public runtime bytes from completed retirement; original cache and private records retained.',flush=True)
             return
+
+    def release_retired_public_images(self, reserve=20*1024**3):
+        """Evict only verified, obsolete public image caches under disk pressure."""
+        if shutil.disk_usage(self.path).free>=reserve:return
+        retired=self.path.parent/'.retired'
+        if not retired.is_dir() or retired.is_symlink():return
+        current=self.path/'work/management-bundle/images.tar'
+        if not current.is_file():return
+        for archive in sorted(retired.iterdir()):
+            record=archive/'state.json';manifest=archive/'work/management-bundle/SHA256SUMS'
+            if archive.is_symlink() or not record.is_file() or not manifest.is_file():continue
+            old=json.loads(record.read_text());lifecycle=old.get('lifecycle',{})
+            if old.get('existing') or old.get('machineID')!=self.state['machineID'] or \
+                    archive.name!=old.get('name','')+'-'+old.get('installationID','') or \
+                    lifecycle.get('manager',{}).get('phase')!='complete' or lifecycle.get('cp',{}).get('phase')!='complete' or \
+                    any(lifecycle.get('workers',{}).get('worker-'+str(i),{}).get('phase')!='complete' for i in range(1,old.get('workers',0)+1)):continue
+            digests=[line.split()[0] for line in manifest.read_text().splitlines()
+                     if len(line.split())==2 and line.split()[1].lstrip('*')=='images.tar']
+            if len(digests)!=1 or not re.fullmatch('[a-f0-9]{64}',digests[0]):continue
+            planned=[]
+            for directory in ('management-bundle','management-runtime'):
+                target=archive/'work'/directory/'images.tar'
+                if not target.exists():continue
+                if target.resolve()!=target or not target.is_file() or os.path.samefile(target,current) or \
+                        node.sha256(target)!=digests[0]:planned=[];break
+                planned.append(target)
+            if not planned:continue
+            # Receipts, credentials, model files and all current runtime files stay.
+            node.save(archive/'public-image-cache-release.json',{'sha256':digests[0],
+                      'files':[str(p.relative_to(archive)) for p in planned],'releasedAt':int(time.time())})
+            for target in planned:target.unlink()
+            self.state.setdefault('releasedRetiredPublicImages',[]).append(archive.name);self.save()
+            print('Released verified downloadable image cache from a fully retired local site; private records retained.',flush=True)
+            if shutil.disk_usage(self.path).free>=reserve:return
 
     def controller(self):
         spec = json.loads((ROOT / 'config/manager-install-runtime.json').read_text())
@@ -902,6 +945,7 @@ WantedBy=multi-user.target
         self.phase('runtime', 'Downloading and verifying the management runtime', self.runtime, replay_safe=True)
         with node.Activity('Reusing verified public runtime cache'):
             self.reuse_retired_runtime_cache()
+            self.release_retired_public_images()
         self.phase('images', 'Loading verified images', lambda: images.prepare(self.path / 'work/management-bundle', self.bundle, self.state['arch']),
                    completed=lambda: self.bundle.exists() and command(['sha256sum', '--quiet', '-c', 'SHA256SUMS'], env=self.env, check=False, cwd=self.bundle).returncode == 0)
         self.phase('controller', 'Installing the pinned Agent controller', self.controller, replay_safe=True)

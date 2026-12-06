@@ -174,6 +174,7 @@ export CNPG_CLOUD_PASSWORD="$DGXC_TENANT_PASSWORD" CNPG_TEMPORAL_PASSWORD="$DGXC
 export NODE_REBOOT_SOFT_REBOOT_ENABLED=false
 export STACK_DIR="$bundle/nvke"
 export DEPLOY_PATHS_DIR="$state/deploy"
+export NVKE_STATE_DIR="$state/nvke-state"
 export NVKE_CONTROLLER_RELEASES_DIR="$STACK_DIR/controller/test/fixtures/releases"
 mkdir -p "$DEPLOY_PATHS_DIR"
 cp -a "$STACK_DIR/controller/deploy/." "$DEPLOY_PATHS_DIR/"

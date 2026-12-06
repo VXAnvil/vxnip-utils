@@ -24,7 +24,7 @@ class NativeImportResumeTests(unittest.TestCase):
         self.m.site=self.m.path/'site';self.m.site.mkdir();(self.m.site/'creates-kind').touch()
         self.m.state={'name':'vxnip-test','arch':'amd64','slots':{},'recipeHash':self.recipe,'steps':{'runtime':'complete','management':'started'}}
         self.m.save=Mock();self.m.k=Mock(side_effect=self.k)
-        self.pods=[{'metadata':{'namespace':'kube-system'}}];self.pvcs=[];self.crd=''
+        self.pods=[{'metadata':{'namespace':'kube-system'}}];self.pvcs=[];self.crd='';self.allocations=[]
         (self.m.path/'install.log').write_text('Image: "vxnip-nvke-address:'+self.spec['nvkeControllerRevision']+'"\nERROR: failed to load image:\nctr: content digest sha256:123 not found\n')
         self.container={'Id':'c'*64,'Config':{'Labels':{'io.x-k8s.kind.cluster':'vxnip-test','io.x-k8s.kind.role':'control-plane'}}}
         self.commands=[]
@@ -34,6 +34,7 @@ class NativeImportResumeTests(unittest.TestCase):
         if args[1]=='pods':return json.dumps({'items':self.pods})
         if args[1]=='pvc':return json.dumps({'items':self.pvcs})
         if args[1]=='crd':return self.crd
+        if args[1] in ('clusters.cluster.x-k8s.io','machines.cluster.x-k8s.io'):return json.dumps({'items':self.allocations})
         raise AssertionError(args)
 
     def command(self,args):
@@ -76,6 +77,16 @@ class NativeImportResumeTests(unittest.TestCase):
         (self.root/self.next/'config/manager-install-runtime.json').write_text(json.dumps(updated))
         with self.assertRaises(ValueError):self.check()
         self.assertFalse(self.commands)
+
+    def test_missing_deploy_state_resumes_only_without_any_capi_allocation(self):
+        (self.m.path/'install.log').write_text('/bundle/nvke/deploy/nvke-deploy.sh: line 44: HOME: unbound variable\n')
+        self.pods.append({'metadata':{'namespace':'capi-system'}});self.crd='clusters.cluster.x-k8s.io'
+        self.allocations=[{'metadata':{'name':'unrecognized'}}]
+        with self.assertRaises(ValueError):self.check()
+        self.assertEqual(self.m.state['steps']['management'],'started')
+        self.allocations=[];self.check()
+        self.assertNotIn('management',self.m.state['steps'])
+        self.assertEqual(self.m.state['managementImageImportRecovery']['failure'],'missing-deploy-state-directory')
 
 
 if __name__=='__main__':unittest.main()

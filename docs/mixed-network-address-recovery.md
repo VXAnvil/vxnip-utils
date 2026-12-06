@@ -128,6 +128,16 @@ can resume with the original Kind container only after checking its ownership,
 unchanged controller source revisions, the recorded import error, no CAPI CRD,
 no business Pods/PVCs and no tenant/Agent allocation. Other interrupted management
 steps retain the original fail-closed behavior; do not clear their journals.
+The initializer also sets a site-private `NVKE_STATE_DIR`, so it works from a
+system service without `HOME`. A recorded missing-`HOME` failure before NVKE
+deployment can resume with the same Kind container and initialized CAPI only
+when no CAPI Cluster/Machine, tenant allocation, business Pod or PVC exists.
+
+On low-disk reinstallations, completed local retirement caches can share exact
+checksum-verified public runtime files. If free space is below 20 GiB, obsolete
+`images.tar` copies from fully retired local sites may be released after
+checksum verification. Current runtime files, retirement receipts, credentials,
+GPU software and model files are retained; released public images are downloadable.
 
 ## Verification scope
 
