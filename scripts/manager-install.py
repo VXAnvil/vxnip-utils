@@ -419,6 +419,60 @@ class Manager:
             node.save(receipt, asset)
         archive.unlink()  # The verified extracted runtime is the durable receipt/cache.
 
+    def reuse_retired_runtime_cache(self, minimum_size=32*1024**2):
+        """Share exact public runtime bytes with a completed local retirement."""
+        work=self.path/'work';receipt=work/'runtime-receipt.json';source=work/'management-bundle'
+        retired=self.path.parent/'.retired'
+        if not receipt.is_file() or not source.is_dir() or not retired.is_dir() or retired.is_symlink():return
+        catalog=json.loads((ROOT/'skills/vxnip-cluster/references/runtime-artifacts.json').read_text())
+        asset=catalog['assets']['manager-'+self.state['arch']]
+        if json.loads(receipt.read_text())!=asset:raise ValueError('Runtime cache receipt differs from its published input')
+        entries=[]
+        for line in (source/'SHA256SUMS').read_text().splitlines():
+            sha,name=line.split(maxsplit=1);name=name.lstrip('*');relative=Path(name)
+            if not re.fullmatch('[a-f0-9]{64}',sha) or relative.is_absolute() or '..' in relative.parts:
+                raise ValueError('Unsafe public runtime cache manifest')
+            entries.append((sha,relative))
+        hashes={}
+        def checksum(path):
+            st=path.stat();key=(st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns)
+            if key not in hashes:hashes[key]=node.sha256(path)
+            return hashes[key]
+        for archive in sorted(retired.iterdir(),reverse=True):
+            statefile=archive/'state.json';oldreceipt=archive/'work/runtime-receipt.json'
+            if archive.is_symlink() or not statefile.is_file() or not oldreceipt.is_file():continue
+            old=json.loads(statefile.read_text());lifecycle=old.get('lifecycle',{})
+            if old.get('existing') or old.get('machineID')!=self.state['machineID'] or \
+                    archive.name!=old.get('name','')+'-'+old.get('installationID','') or \
+                    lifecycle.get('manager',{}).get('phase')!='complete' or lifecycle.get('cp',{}).get('phase')!='complete' or \
+                    any(lifecycle.get('workers',{}).get('worker-'+str(i),{}).get('phase')!='complete' for i in range(1,old.get('workers',0)+1)) or \
+                    json.loads(oldreceipt.read_text())!=asset:continue
+            oldsource=archive/'work/management-bundle';planned=[]
+            for sha,relative in entries:
+                original=oldsource/relative
+                if original.is_symlink() or not original.is_file():continue
+                st=original.stat()
+                if st.st_size<minimum_size or checksum(original)!=sha:continue
+                for directory in (source,self.bundle):
+                    target=directory/relative
+                    if target.is_symlink() or not target.is_file():continue
+                    current=target.stat()
+                    if (current.st_dev,current.st_ino)==(st.st_dev,st.st_ino):continue
+                    if current.st_dev!=st.st_dev or (current.st_mode,current.st_uid,current.st_gid)!=(st.st_mode,st.st_uid,st.st_gid):continue
+                    if checksum(target)!=sha:raise ValueError('Current public runtime cache changed; original bytes are preserved')
+                    planned.append((original,target,current))
+            if not planned:continue
+            shared={}
+            for original,target,current in planned:
+                fd,name=tempfile.mkstemp(prefix='.verified-cache-',dir=target.parent);os.close(fd);temporary=Path(name)
+                try:
+                    temporary.unlink();os.link(original,temporary);temporary.replace(target)
+                finally:temporary.unlink(missing_ok=True)
+                shared[(current.st_dev,current.st_ino)]=current.st_size
+            self.state['runtimeCacheReuse']={'archive':archive.name,'linkedFiles':len(planned),'sharedBytes':sum(shared.values())};self.save()
+            print('Reused checksum-verified public runtime bytes from completed retirement; original cache and private records retained.',flush=True)
+            return
+
     def controller(self):
         spec = json.loads((ROOT / 'config/manager-install-runtime.json').read_text())
         image = spec['controllerImage']
@@ -846,6 +900,8 @@ WantedBy=multi-user.target
             raise ValueError('Site teardown has started. Continue the original removal command; the installer will not recreate deleted clusters.')
         self.phase('dependencies', 'Preparing manager dependencies', lambda: self.logged(['bash', str(ROOT / 'skills/vxnip-cluster/scripts/prerequisites.sh'), 'manager']), replay_safe=True)
         self.phase('runtime', 'Downloading and verifying the management runtime', self.runtime, replay_safe=True)
+        with node.Activity('Reusing verified public runtime cache'):
+            self.reuse_retired_runtime_cache()
         self.phase('images', 'Loading verified images', lambda: images.prepare(self.path / 'work/management-bundle', self.bundle, self.state['arch']),
                    completed=lambda: self.bundle.exists() and command(['sha256sum', '--quiet', '-c', 'SHA256SUMS'], env=self.env, check=False, cwd=self.bundle).returncode == 0)
         self.phase('controller', 'Installing the pinned Agent controller', self.controller, replay_safe=True)

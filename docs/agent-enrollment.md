@@ -136,6 +136,14 @@ data stays outside the installation journal, so retirement does not move an
 active runtime path while archiving that journal. Shared Docker/containerd
 storage is unchanged.
 
+Manager reinstalls can share large public runtime files with a completed local
+retirement when the architecture, published asset receipt and each file's
+SHA-256 agree. Both the downloaded bundle and its runtime view retain their
+paths and bytes; only identical files on the same filesystem are hard-linked.
+Private retirement records, models, credentials and changed files are not
+replaced. This avoids retaining two physical copies of the same runtime after
+rebuilding a test site.
+
 On an already registered node, the same command checks both the local service and its authenticated, recent manager heartbeat. It enables/starts a stopped Agent and waits for a new heartbeat. An unreachable manager or revoked identity produces an actionable failure while retaining the original identity and allocation. Online-status checks do not update inventory or dispatch pending tasks. Never delete installer or Agent state to bypass an existing allocation. Only one installer can run on a machine at a time.
 
 ### Automatic NVIDIA dependencies
