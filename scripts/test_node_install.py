@@ -37,6 +37,28 @@ class InstallerTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
+    def test_runtime_uses_roomy_installation_filesystem_when_system_disk_is_small(self):
+        from types import SimpleNamespace
+        state=self.root/'state';state.mkdir()
+        worker=object.__new__(install.Installer)
+        worker.tree=state/'bundle';worker.journal=state/'journal.json';worker.state={'steps':{}};worker.reuse_prepared=False
+        def usage(path):return SimpleNamespace(free=(2 if str(path)=='/var/lib' else 20)*1024**3)
+        with patch.object(install,'STATE',state),patch.object(install.shutil,'disk_usage',side_effect=usage):
+            check,_=worker.node_command('--check');apply,_=worker.node_command('--apply')
+        expected=str(state.parent/'.vxnip-node-runtime')
+        self.assertEqual(check[-1],expected);self.assertEqual(apply[-1],expected)
+        self.assertEqual(json.loads(worker.journal.read_text())['runtimeStorage'],expected)
+        with patch.object(install,'STATE',state),patch.object(install.shutil,'disk_usage',return_value=SimpleNamespace(free=40*1024**3)):
+            self.assertEqual(worker.node_command('--apply')[0][-1],expected)
+
+    def test_interrupted_preparation_does_not_change_its_original_runtime_root(self):
+        from types import SimpleNamespace
+        worker=object.__new__(install.Installer);worker.tree=self.root;worker.journal=self.root/'journal.json'
+        worker.state={'steps':{'node':'started'}};worker.reuse_prepared=False
+        with patch.object(install,'STATE',self.root),patch.object(install.shutil,'disk_usage',return_value=SimpleNamespace(free=2*1024**3)):
+            args,_=worker.node_command('--apply')
+        self.assertIsNone(worker.state['runtimeStorage']);self.assertEqual(args[-1],str(self.root/'node/artifacts'))
+
     def test_architecture_and_asset_selection(self):
         pins = json.loads((Path(__file__).parents[1] / 'config/node-install-runtime.json').read_text())
         for machine, arch in [('x86_64', 'amd64'), ('aarch64', 'arm64')]:

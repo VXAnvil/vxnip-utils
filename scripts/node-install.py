@@ -572,16 +572,30 @@ class Installer:
         atomic(Path("/etc/sysctl.d/90-vxnip-agent.conf"), b"net.ipv4.ip_forward=1\nnet.bridge.bridge-nf-call-iptables=1\n", 0o644)
         self.run_command(["sysctl", "-p", "/etc/sysctl.d/90-vxnip-agent.conf"])
 
-    def node_command(self):
+    def node_command(self, mode):
         env = dict(os.environ, VXNIP_PREPARE_AGENT="1", VXNIP_STANDALONE_AGENT="1",
                    VXNIP_CONTAINERD_BINARY=str(RUNTIME / "bin/containerd"),
                    PATH=str(RUNTIME / "bin") + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
-        args = ["bash", str(self.tree / "scripts/prepare-agent-node.sh"), "baremetal"]
+        if 'runtimeStorage' not in self.state:
+            storage = None
+            if not self.reuse_prepared and self.state['steps'].get('node') not in ('started','complete') and \
+                    shutil.disk_usage('/var/lib').free < 10*1024**3:
+                if shutil.disk_usage(STATE.parent).free < 10*1024**3:
+                    raise InstallError('The isolated runtime needs 10 GiB free on the installation filesystem.')
+                storage = str(STATE.parent / '.vxnip-node-runtime')
+            self.state['runtimeStorage'] = storage
+            save(self.journal,self.state)
+        storage = self.state['runtimeStorage']
+        if storage is not None and storage != str(STATE.parent / '.vxnip-node-runtime'):
+            raise InstallError('Runtime storage differs from the original installation filesystem; state is preserved.')
+        args = ["bash", str(self.tree / "scripts/prepare-agent-node.sh"), "baremetal",mode,str(STATE/'node/artifacts')]
+        if storage is not None:
+            args.append(storage)
         return args, env
 
     def prepare_node(self):
-        args, env = self.node_command()
-        self.run_command([*args, "--apply", str(STATE / "node/artifacts")], env)
+        args, env = self.node_command('--apply')
+        self.run_command(args, env)
 
     def verify_prepared(self):
         # The gateway may still serve an older verified bundle. Use the helper
@@ -687,8 +701,8 @@ WantedBy=multi-user.target
         if self.reuse_prepared:
             self.verify_prepared()
         elif "node" not in self.state["steps"]:
-            args, env = self.node_command()
-            self.run_command([*args, "--check", str(STATE / "node/artifacts")], env)
+            args, env = self.node_command('--check')
+            self.run_command(args, env)
         self.step("host", "Preparing node networking and system configuration", self.host_preparation)
         if self.reuse_prepared:
             self.step('node', 'Verifying the existing isolated runtime', self.verify_prepared, replay_safe=True)
