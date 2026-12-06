@@ -28,6 +28,19 @@ builder = module('build-manager-install-script')
 
 
 class ManagerTests(unittest.TestCase):
+    def test_install_restarts_the_coordinator_so_upgrades_run_the_new_recipe(self):
+        m=self.fixture(); m.bundle=self.root/'bundle'
+        def system_path(value):
+            return self.root/'system'/str(value).lstrip('/')
+        with patch.object(manager,'Path',side_effect=system_path), patch.object(manager.node,'atomic'), \
+                patch.object(manager,'command') as command:
+            m.service()
+            calls=[c.args[0] for c in command.call_args_list]
+            self.assertEqual(calls[-2:],[['systemctl','enable','vxnip-manager-reconcile.service'],
+                                        ['systemctl','restart','vxnip-manager-reconcile.service']])
+            command.reset_mock();m.service(start=False)
+            self.assertEqual([c.args[0] for c in command.call_args_list],[['systemctl','daemon-reload']])
+
     def test_cp_with_disk_pressure_is_not_reported_as_healthy(self):
         m=object.__new__(manager.Manager)
         node={'metadata':{'labels':{'node-role.kubernetes.io/control-plane':''}},'status':{'conditions':[{'type':'Ready','status':'True'},{'type':'DiskPressure','status':'True'}]}}

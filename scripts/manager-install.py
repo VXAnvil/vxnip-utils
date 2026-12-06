@@ -999,7 +999,11 @@ WantedBy=multi-user.target
 ''').encode(), 0o644)
         command(['systemctl', 'daemon-reload'])
         if start:
-            command(['systemctl', 'enable', '--now', unit.name])
+            # enable --now leaves an already-running old Python recipe in memory.
+            # Explicit installation holds the site lock, so replace that process
+            # before it can reconcile again using an obsolete coordinator.
+            command(['systemctl', 'enable', unit.name])
+            command(['systemctl', 'restart', unit.name])
 
     def install(self):
         if self.state.get('lifecycle', {}).get('cp') or self.state.get('lifecycle', {}).get('manager'):
