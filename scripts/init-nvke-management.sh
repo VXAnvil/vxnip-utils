@@ -147,9 +147,17 @@ if [[ -n ${VXNIP_NVKE_CONTROLLER_IMAGE:-} ]]; then
     [[ ${VXNIP_NVKE_CONTROLLER_REVISION:-} =~ ^[a-f0-9]{40}$ ]]
     docker pull "$VXNIP_NVKE_CONTROLLER_IMAGE"
     [[ $(docker image inspect "$VXNIP_NVKE_CONTROLLER_IMAGE" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}') == "$VXNIP_NVKE_CONTROLLER_REVISION" ]]
-    controller_image="vxnip-nvke-address:$VXNIP_NVKE_CONTROLLER_REVISION"
+    native_arch=$(dpkg --print-architecture)
+    [[ $native_arch == amd64 || $native_arch == arm64 ]]
+    controller_image="docker.io/library/vxnip-nvke-address:$VXNIP_NVKE_CONTROLLER_REVISION"
     docker tag "$VXNIP_NVKE_CONTROLLER_IMAGE" "$controller_image"
-    kind load docker-image "$controller_image" --name "$site"
+    # Docker's containerd image store can export incomplete index/config metadata
+    # even for a digest-selected native image. Prefetch its immutable manifest
+    # directly into this owned Kind node instead of round-tripping docker save.
+    docker exec "$site-control-plane" ctr --namespace k8s.io images pull \
+        --platform "linux/$native_arch" "$VXNIP_NVKE_CONTROLLER_IMAGE"
+    docker exec "$site-control-plane" ctr --namespace k8s.io images tag --force \
+        "$VXNIP_NVKE_CONTROLLER_IMAGE" "$controller_image"
 fi
 kubectl wait --for=condition=Ready "node/$site-control-plane" --timeout=120s
 clusterctl init --kubeconfig "$KUBECONFIG" --core cluster-api:v1.13.6 \
