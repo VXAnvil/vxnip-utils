@@ -28,6 +28,12 @@ builder = module('build-manager-install-script')
 
 
 class ManagerTests(unittest.TestCase):
+    def test_cp_with_disk_pressure_is_not_reported_as_healthy(self):
+        m=object.__new__(manager.Manager)
+        node={'metadata':{'labels':{'node-role.kubernetes.io/control-plane':''}},'status':{'conditions':[{'type':'Ready','status':'True'},{'type':'DiskPressure','status':'True'}]}}
+        m.w=Mock(side_effect=lambda *args:json.dumps({'items':[node]}))
+        self.assertFalse(m.cp_ready());node['status']['conditions'][1]['status']='False';self.assertTrue(m.cp_ready())
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)

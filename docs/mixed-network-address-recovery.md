@@ -138,6 +138,14 @@ checksum-verified public runtime files. If free space is below 20 GiB, obsolete
 `images.tar` copies from fully retired local sites may be released after
 checksum verification. Current runtime files, retirement receipts, credentials,
 GPU software and model files are retained; released public images are downloadable.
+After management initialization, low-space installations can release verified
+image transport archives once the imported image IDs match. They can also remove
+public Docker images recorded by completed local retirements, excluding current
+images, all container-referenced images and images with custom tags. This uses
+individual image removal without force; it never runs a global Docker prune.
+CP readiness additionally rejects disk, memory or PID pressure. Kubernetes'
+default disk eviction thresholds are retained; a Ready Node with DiskPressure
+does not constitute successful workload acceptance.
 
 A clean reinstall can archive the exact published legacy kubeadm helper from
 Provider `3add6cdd` before installing the address-capable helper. This requires

@@ -3,6 +3,7 @@ import hashlib,importlib.util,json,os
 from pathlib import Path
 import tempfile,unittest
 from unittest.mock import Mock,patch
+from types import SimpleNamespace
 
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('cache_reuse',ROOT/'scripts/manager-install.py')
@@ -67,5 +68,51 @@ class CacheReuseTests(unittest.TestCase):
         self.assertTrue((self.oldsource/'images.tar').exists())
         (self.oldsource/'images.tar').unlink();(self.oldsource/'images.tar').write_bytes(b'unknown modified archive')
         self.m.release_retired_public_images(reserve=10**30);self.assertTrue((self.oldsource/'images.tar').exists())
+
+    def imported(self):
+        self.m.state['steps']={'images':'complete','management':'complete'}
+        self.names=['first:v1','second:v1','third:v1'];self.ids=['sha256:'+v*64 for v in 'abc']
+        (self.m.bundle/'images').write_text('\n'.join(self.names));(self.m.bundle/'image-ids').write_text('\n'.join(self.ids))
+        return patch.object(manager,'command',return_value=type('Result',(),{'stdout':json.dumps([{'Id':v} for v in self.ids])})())
+
+    def test_imported_transport_cache_is_released_only_after_image_and_management_completion(self):
+        with self.imported():
+            self.m.state['steps']['management']='started';self.m.release_imported_public_images(reserve=10**30)
+            self.assertTrue((self.source/'images.tar').exists())
+            self.m.state['steps']['management']='complete';self.m.release_imported_public_images(reserve=10**30)
+        self.assertFalse((self.source/'images.tar').exists());self.assertFalse((self.m.bundle/'images.tar').exists())
+        self.assertTrue((self.m.bundle/'image-ids').exists());self.assertTrue((self.oldsource/'images.tar').exists())
+        self.assertEqual(self.model.stat().st_ino,self.model_inode)
+        self.m.release_imported_public_images(reserve=10**30)  # Completed release is resumable.
+
+    def test_unknown_imported_image_or_modified_transport_bytes_prevent_release(self):
+        with self.imported():
+            (self.m.bundle/'image-ids').write_text('\n'.join(['sha256:'+'d'*64]*3))
+            self.m.release_imported_public_images(reserve=10**30);self.assertTrue((self.source/'images.tar').exists())
+            (self.m.bundle/'image-ids').write_text('\n'.join(self.ids))
+            (self.source/'images.tar').write_bytes(b'changed current bytes')
+            with self.assertRaisesRegex(ValueError,'published checksum'):self.m.release_imported_public_images(reserve=10**30)
+            self.assertTrue((self.source/'images.tar').exists())
+
+    def test_only_unused_retired_images_without_custom_tags_can_be_removed(self):
+        self.imported();oldruntime=self.archive/'work/management-runtime';oldruntime.mkdir()
+        oldids=[self.ids[0],'sha256:'+'d'*64,'sha256:'+'e'*64]
+        files={'images':'\n'.join(self.names),'image-ids':'\n'.join(oldids)}
+        for n,data in files.items():(oldruntime/n).write_text(data)
+        (oldruntime/'SHA256SUMS').write_text('\n'.join(hashlib.sha256(v.encode()).hexdigest()+'  '+n for n,v in files.items()))
+        calls=[]
+        def command(args,**kwargs):
+            calls.append(args)
+            if args[1:3]==['image','inspect']:
+                return SimpleNamespace(returncode=0,stdout=json.dumps([{'Id':args[3],'RepoTags':['user/keep:latest'] if args[3]==oldids[2] else []}]))
+            if args[1]=='ps':return SimpleNamespace(stdout='protected-container' if self.used else '')
+            if args[1:3]==['image','rm']:return SimpleNamespace(returncode=0)
+            raise AssertionError(args)
+        self.used=True
+        with patch.object(manager,'command',side_effect=command),patch.object(manager.shutil,'disk_usage',return_value=SimpleNamespace(total=100*2**30,free=1)):
+            self.m.release_retired_docker_images();self.assertFalse(any(a[1:3]==['image','rm'] for a in calls))
+            self.used=False;self.m.release_retired_docker_images()
+        self.assertEqual([a[3] for a in calls if a[1:3]==['image','rm']],[oldids[1]])
+        self.assertEqual(self.model.stat().st_ino,self.model_inode)
 
 if __name__=='__main__':unittest.main()

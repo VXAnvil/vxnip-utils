@@ -516,6 +516,68 @@ class Manager:
             print('Released verified downloadable image cache from a fully retired local site; private records retained.',flush=True)
             if shutil.disk_usage(self.path).free>=reserve:return
 
+    def release_imported_public_images(self, reserve=20*1024**3):
+        """Release verified image transport archives after durable Kind import."""
+        if shutil.disk_usage(self.path).free>=reserve or any(self.state['steps'].get(k)!='complete' for k in ('images','management')):return
+        source=self.path/'work/management-bundle'
+        paths=[p/'images.tar' for p in (source,self.bundle)]
+        if not any(p.exists() or p.is_symlink() for p in paths):return
+        catalog=json.loads((ROOT/'skills/vxnip-cluster/references/runtime-artifacts.json').read_text())
+        if json.loads((source.parent/'runtime-receipt.json').read_text())!=catalog['assets']['manager-'+self.state['arch']]:return
+        names=(self.bundle/'images').read_text().splitlines();ids=(self.bundle/'image-ids').read_text().splitlines()
+        if not 3<=len(names)<=4 or len(names)!=len(ids) or any(not re.fullmatch('sha256:[a-f0-9]{64}',v) for v in ids):return
+        actual=json.loads(command(['docker','image','inspect',*names]).stdout)
+        if [v['Id'] for v in actual]!=ids:return
+        digests=[line.split()[0] for line in (source/'SHA256SUMS').read_text().splitlines()
+                 if len(line.split())==2 and line.split()[1].lstrip('*')=='images.tar']
+        if len(digests)!=1 or not re.fullmatch('[a-f0-9]{64}',digests[0]):return
+        checked={}
+        for path in paths:
+            if not path.exists() and not path.is_symlink():continue
+            if path.resolve()!=path or not path.is_file():raise ValueError('Image transport cache path changed; original bytes retained')
+            st=path.stat();key=(st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns)
+            if key not in checked:checked[key]=node.sha256(path)
+            if checked[key]!=digests[0]:raise ValueError('Image transport cache differs from its published checksum; original bytes retained')
+        receipt={'sha256':digests[0],'imageIDs':dict(zip(names,ids)),'releasedAt':int(time.time())}
+        node.save(self.path/'imported-public-image-cache-release.json',receipt)
+        for path in paths:path.unlink(missing_ok=True)
+        self.state['importedPublicImageCacheReleased']=receipt;self.save()
+        print('Released verified image transport cache after successful import; installed images and private state retained.',flush=True)
+
+    def release_retired_docker_images(self):
+        """Remove only unused, checksum-recorded images of completed old sites."""
+        usage=shutil.disk_usage(self.path);reserve=max(20*1024**3,usage.total*.18)
+        if usage.free>=reserve or any(self.state['steps'].get(k)!='complete' for k in ('images','management')):return
+        retired=self.path.parent/'.retired'
+        if not retired.is_dir() or retired.is_symlink():return
+        current=set((self.bundle/'image-ids').read_text().splitlines())
+        removed=[]
+        for archive in sorted(retired.iterdir()):
+            record=archive/'state.json';bundle=archive/'work/management-runtime'
+            if archive.is_symlink() or not record.is_file() or not (bundle/'SHA256SUMS').is_file():continue
+            old=json.loads(record.read_text());lifecycle=old.get('lifecycle',{})
+            if old.get('existing') or old.get('machineID')!=self.state['machineID'] or \
+                    archive.name!=old.get('name','')+'-'+old.get('installationID','') or \
+                    lifecycle.get('manager',{}).get('phase')!='complete' or lifecycle.get('cp',{}).get('phase')!='complete' or \
+                    any(lifecycle.get('workers',{}).get('worker-'+str(i),{}).get('phase')!='complete' for i in range(1,old.get('workers',0)+1)):continue
+            manifest={line.split()[1].lstrip('*'):line.split()[0] for line in (bundle/'SHA256SUMS').read_text().splitlines() if len(line.split())==2}
+            if any((bundle/n).is_symlink() or not (bundle/n).is_file() or node.sha256(bundle/n)!=manifest.get(n) for n in ('images','image-ids')):continue
+            names=(bundle/'images').read_text().splitlines();ids=(bundle/'image-ids').read_text().splitlines()
+            if not 3<=len(names)<=4 or len(names)!=len(ids):continue
+            for uid in ids:
+                if uid in current or not re.fullmatch('sha256:[a-f0-9]{64}',uid):continue
+                found=command(['docker','image','inspect',uid],check=False)
+                if found.returncode:continue
+                values=json.loads(found.stdout)
+                if len(values)!=1 or values[0]['Id']!=uid or any(t not in names for t in values[0].get('RepoTags') or []):continue
+                if command(['docker','ps','-aq','--filter','ancestor='+uid]).stdout.strip():continue
+                # No force or global prune: Docker also rejects concurrent users.
+                if command(['docker','image','rm',uid],check=False).returncode==0:
+                    removed.append({'archive':archive.name,'imageID':uid})
+        if removed:
+            self.state.setdefault('retiredPublicDockerImagesReleased',[]).extend(removed);self.save()
+            print('Released unused public images recorded by fully retired sites; all container-referenced and custom-tagged images retained.',flush=True)
+
     def controller(self):
         spec = json.loads((ROOT / 'config/manager-install-runtime.json').read_text())
         image = spec['controllerImage']
@@ -738,7 +800,8 @@ test -z "$(ss -H -ltn 'sport = :22')"
     def cp_ready(self):
         nodes = json.loads(self.w('get', 'nodes', '-o', 'json'))['items']
         return any('node-role.kubernetes.io/control-plane' in n['metadata'].get('labels', {}) and
-                   any(c['type'] == 'Ready' and c['status'] == 'True' for c in n['status'].get('conditions', [])) for n in nodes)
+                   any(c['type'] == 'Ready' and c['status'] == 'True' for c in n['status'].get('conditions', [])) and
+                   all(c['status']=='False' for c in n['status'].get('conditions',[]) if c['type'] in ('DiskPressure','MemoryPressure','PIDPressure')) for n in nodes)
 
     def network_peer(self, index, address, rule_version=None):
         path = self.path / ('peer-' + str(index) + '.env')
@@ -950,6 +1013,9 @@ WantedBy=multi-user.target
                    completed=lambda: self.bundle.exists() and command(['sha256sum', '--quiet', '-c', 'SHA256SUMS'], env=self.env, check=False, cwd=self.bundle).returncode == 0)
         self.phase('controller', 'Installing the pinned Agent controller', self.controller, replay_safe=True)
         self.phase('management', 'Starting the manager without SSH', self.bootstrap_management, completed=self.management_complete)
+        with node.Activity('Checking verified image cache storage'):
+            self.release_imported_public_images()
+            self.release_retired_docker_images()
         self.phase('cp-runtime', 'Creating the local workload CP', self.docker_cp, replay_safe=True)
         mode = self.state.get('networkMode') or ('tailscale' if ipaddress.IPv4Address(
             self.state['address']) in ipaddress.IPv4Network('100.64.0.0/10') else 'lan')
