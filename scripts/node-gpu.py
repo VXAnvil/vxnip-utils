@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+from stat import S_ISLNK
 import time
 from urllib.request import urlopen
 
@@ -190,7 +191,7 @@ class GPU:
         with path.open('xb') as output:
             os.fchmod(output.fileno(), mode); output.write(data)
 
-    def configure_fresh_runtime(self):
+    def configure_fresh_runtime(self, runtime_root='/var/lib/vxnip-nvke-containerd'):
         # Called only after this installer completed fresh CPU preparation.
         # It also supports old managers whose node bundle predates GPU setup.
         with self.activity('Configuring the isolated GPU runtime'):
@@ -201,8 +202,18 @@ class GPU:
             current = RUNTIME_CONFIG.read_text()
             if current not in (BASE_CONFIG, GPU_CONFIG):
                 raise RuntimeError('Isolated runtime configuration differs from this installer; original configuration is preserved.')
-            expected = r'^ExecStart=/opt/vxnip/runtime/bin/containerd --config /etc/vxnip-nvke/containerd.toml --address /run/vxnip-nvke-containerd/containerd.sock --root /var/lib/vxnip-nvke-containerd --state /run/vxnip-nvke-containerd/state$'
-            if RUNTIME_UNIT.is_symlink() or not re.search(expected, RUNTIME_UNIT.read_text(), re.MULTILINE):
+            runtime_root=str(runtime_root)
+            if not re.fullmatch(r'/[A-Za-z0-9_./-]+',runtime_root) or '..' in Path(runtime_root).parts:
+                raise RuntimeError('Invalid isolated runtime storage path; configuration is preserved.')
+            for path in [Path(runtime_root),*Path(runtime_root).parents]:
+                st=path.lstat()
+                if S_ISLNK(st.st_mode) or st.st_uid!=0 or st.st_mode&0o022:
+                    raise RuntimeError('Isolated runtime storage is not root-protected.')
+            expected='ExecStart=/opt/vxnip/runtime/bin/containerd --config /etc/vxnip-nvke/containerd.toml --address /run/vxnip-nvke-containerd/containerd.sock --root '+runtime_root+' --state /run/vxnip-nvke-containerd/state'
+            commands=[line.strip() for line in RUNTIME_UNIT.read_text().splitlines() if line.strip().startswith('Exec')]
+            dropins=RUNTIME_UNIT.with_name(RUNTIME_UNIT.name+'.d');st=RUNTIME_UNIT.lstat()
+            if RUNTIME_UNIT.is_symlink() or st.st_uid!=0 or st.st_mode&0o022 or commands!=[expected] or \
+                    dropins.is_symlink() or dropins.exists() and any(dropins.iterdir()):
                 raise RuntimeError('Isolated containerd service identity differs; no runtime was restarted.')
             private = '''accept-nvidia-visible-devices-envvar-when-unprivileged = false
 [nvidia-container-runtime]

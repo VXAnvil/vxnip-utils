@@ -59,6 +59,17 @@ class InstallerTests(unittest.TestCase):
             args,_=worker.node_command('--apply')
         self.assertIsNone(worker.state['runtimeStorage']);self.assertEqual(args[-1],str(self.root/'node/artifacts'))
 
+    def test_resume_after_runtime_completion_does_not_require_duplicate_free_space(self):
+        state=self.root/'state';state.mkdir();invite=self.root/'invite';invite.write_text('test invitation')
+        for phase,required in [('started',True),('complete',False)]:
+            (state/'journal.json').write_text(json.dumps({'steps':{'node':phase}}))
+            with patch.object(install,'STATE',state),patch.object(install,'CONFIG',self.root/'absent-config'), \
+                    patch.object(install.os,'geteuid',return_value=0),patch.object(install.os,'umask'), \
+                    patch.object(install,'secure_directory'),patch.object(install,'preflight') as preflight,patch.object(install,'Installer') as worker, \
+                    patch.object(sys,'argv',['install-node','--server','https://manager:19443','--invite-file',str(invite)]):
+                install.main()
+                preflight.assert_called_once_with(check_space=required);worker.return_value.run.assert_called_once()
+
     def test_architecture_and_asset_selection(self):
         pins = json.loads((Path(__file__).parents[1] / 'config/node-install-runtime.json').read_text())
         for machine, arch in [('x86_64', 'amd64'), ('aarch64', 'arm64')]:

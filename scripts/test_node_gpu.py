@@ -211,6 +211,19 @@ class GPUTests(unittest.TestCase):
         self.run.assert_called_once_with(['systemctl', 'restart', 'vxnip-nvke-containerd.service'])
         self.assertEqual(self.value.state['runtimePhase'], 'ready')
 
+    def test_selected_external_storage_is_matched_exactly_and_custom_commands_block_restart(self):
+        config,unit=self.runtime_fixture()
+        selected='/home/.vxnip-node-runtime/containerd'
+        unit.write_text(unit.read_text().replace('/var/lib/vxnip-nvke-containerd',selected))
+        with patch.object(gpu,'RUNTIME_CONFIG',config),patch.object(gpu,'RUNTIME_UNIT',unit), \
+                patch.object(gpu.Path,'lstat',return_value=SimpleNamespace(st_uid=0,st_mode=0o100644)):
+            with self.assertRaisesRegex(RuntimeError,'identity differs'):self.value.configure_fresh_runtime()
+            self.run.assert_not_called();self.value.configure_fresh_runtime(selected)
+            self.assertEqual(self.value.state['runtimePhase'],'ready');self.run.reset_mock()
+            unit.write_text(unit.read_text()+'ExecStartPost=/usr/bin/false\n')
+            with self.assertRaisesRegex(RuntimeError,'identity differs'):self.value.configure_fresh_runtime(selected)
+            self.run.assert_not_called()
+
     def test_foreign_config_is_not_overwritten_or_restarted(self):
         config, unit = self.runtime_fixture(); config.write_text('foreign config')
         with patch.object(gpu, 'RUNTIME_CONFIG', config), patch.object(gpu, 'RUNTIME_UNIT', unit), \

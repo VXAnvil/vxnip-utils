@@ -145,6 +145,10 @@ no allocation, Agent configuration, prepared runtime unit or active node service
 An interrupted preparation resumes only for that exact recorded file collision;
 unknown/custom helpers and other partial mutations remain blocked. The original
 helper, local credential, installation journal and model files are preserved.
+GPU setup validates the exact isolated runtime root saved in the installation
+journal, including a separate `/home` filesystem on small system disks. Custom
+service commands/drop-ins still block restart. Once runtime preparation is
+complete, resuming GPU/Agent setup does not demand another 10 GiB of free space.
 
 ## Verification scope
 

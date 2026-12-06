@@ -759,7 +759,10 @@ WantedBy=multi-user.target
                 # GPU config and our isolated service. A lost restart reply
                 # can resume without replaying host preparation.
                 try:
-                    self.gpu_setup.configure_fresh_runtime()
+                    storage=self.state.get('runtimeStorage')
+                    if storage is not None and storage!=str(STATE.parent/'.vxnip-node-runtime'):
+                        raise InstallError('Runtime storage differs from the original installation filesystem; state is preserved.')
+                    self.gpu_setup.configure_fresh_runtime(str(Path(storage)/'containerd') if storage else '/var/lib/vxnip-nvke-containerd')
                 except RuntimeError as error:
                     raise InstallError(str(error)) from None
         self.step("agent", "Installing and starting the node Agent", self.install_agent, replay_safe=True)
@@ -1099,7 +1102,9 @@ def main():
                     installed_node(canonical)
                     (STATE / 'reconnect.json').unlink(missing_ok=True)
                     return
-        preflight()
+        # Component storage is already allocated after a completed node step.
+        # Retrying GPU/Agent setup must not demand another 10 GiB of free space.
+        preflight(check_space=saved.get('steps',{}).get('node')!='complete')
         if args.invite_file:
             code = args.invite_file.read_text().strip()
         elif reconnect.get('endpoint') == canonical and reconnect.get('code'):
