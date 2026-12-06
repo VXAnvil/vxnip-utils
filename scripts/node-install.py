@@ -38,6 +38,9 @@ RETIRED_STATE = Path('/var/lib/vxnip-retired')
 SYSTEM_UNITS = Path('/etc/systemd/system')
 PACKAGES = ["ca-certificates", "curl", "iproute2", "iptables", "kmod", "openvswitch-switch",
             "conntrack", "socat", "ethtool", "nftables", "procps", "util-linux", "openssl", "tar", "gzip"]
+# Exact published helper from Provider 3add6cdd; no arbitrary local programs.
+IDLE_HELPER_VERSIONS = {'e27be0a8fc190547e7e9aa3075b2bb65541ce47fbd01fe0b923bd9d5493b2125'}
+ADDRESS_HELPER_SHA256 = 'ef5d4d2fe749db1c48d35502a619acc4182ed361f1eb8db6a1ccc76704ada616'
 
 
 class InstallError(Exception):
@@ -597,6 +600,48 @@ class Installer:
         args, env = self.node_command('--apply')
         self.run_command(args, env)
 
+    def reconcile_idle_helper(self, root=Path('/')):
+        """Archive a known unallocated helper before installing the current one."""
+        if self.reuse_prepared or self.state['steps'].get('node')=='complete':return
+        target=root/'usr/local/sbin/vxnip-kubeadm';source=self.tree/'scripts/vxnip-kubeadm'
+        upgrade=self.state.get('idleHelperUpgrade')
+        if not target.exists() and not target.is_symlink() and not upgrade:return
+        if source.is_symlink() or not source.is_file() or sha256(source)!=ADDRESS_HELPER_SHA256:
+            return  # A different verified gateway bundle retains its own policy.
+        if target.is_file() and not target.is_symlink() and sha256(target)==ADDRESS_HELPER_SHA256:return
+        phase=self.state['steps'].get('node')
+        log=STATE/'install.log'
+        if phase=='started' and (not log.is_file() or not log.read_text(errors='replace').rstrip().endswith(
+                'Error: Refusing to replace an existing file: /usr/local/sbin/vxnip-kubeadm')):
+            return
+        preflight(root,check_space=False)
+        if (root/'etc/vxnip-agent/config.json').exists() or (root/'etc/vxnip-agent/config.json').is_symlink() or \
+                (root/'etc/systemd/system/vxnip-nvke-containerd.service').exists():
+            raise InstallError('Helper upgrade requires an unconfigured node; existing runtime and identity are preserved.')
+        for unit in ('kubelet','nvke-agent','nke-agent','spire-agent','vxnip-node-agent','vxnip-nvke-containerd'):
+            active=subprocess.run(['systemctl','is-active',unit],capture_output=True,text=True,check=False)
+            if active.stdout.strip() not in ('inactive','failed','unknown','') or active.returncode==0:
+                raise InstallError('Helper upgrade requires stopped node services; existing state is preserved.')
+        if target.exists() or target.is_symlink():
+            info=target.lstat()
+            if target.is_symlink() or not target.is_file() or info.st_uid!=(0 if root==Path('/') else os.geteuid()) or info.st_mode&0o022:
+                raise InstallError('Unexpected helper ownership or permissions; original file is preserved.')
+            digest=sha256(target)
+            if digest not in IDLE_HELPER_VERSIONS:
+                raise InstallError('Unknown local kubeadm helper; original file is preserved.')
+            expected={'fromSHA256':digest,'toSHA256':ADDRESS_HELPER_SHA256,'backup':'retired-helper-'+digest}
+            if upgrade and upgrade!=expected:raise InstallError('Helper upgrade receipt differs; original state is preserved.')
+            self.state['idleHelperUpgrade']=upgrade=expected;save(self.journal,self.state)
+            archive_private(target,STATE/upgrade['backup'])
+        if not upgrade or upgrade.get('fromSHA256') not in IDLE_HELPER_VERSIONS or \
+                upgrade.get('toSHA256')!=ADDRESS_HELPER_SHA256 or upgrade.get('backup')!='retired-helper-'+upgrade['fromSHA256']:
+            raise InstallError('Missing original helper upgrade proof; installation state is preserved.')
+        backup=STATE/upgrade['backup']
+        if backup.is_symlink() or not backup.is_file() or sha256(backup)!=upgrade['fromSHA256']:
+            raise InstallError('Original helper backup differs; installation state is preserved.')
+        if phase=='started':self.state['steps'].pop('node');save(self.journal,self.state)
+        say('Verified unallocated legacy helper archived; continuing with the current address-capable helper.')
+
     def verify_prepared(self):
         # The gateway may still serve an older verified bundle. Use the helper
         # belonging to this standalone installer, and validate against that
@@ -680,6 +725,7 @@ WantedBy=multi-user.target
             self.bootstrap()
         self.step("dependencies", "Preparing dependencies", self.dependencies, replay_safe=True)
         self.step("downloads", "Downloading and verifying node components", self.runtimes, replay_safe=True)
+        self.reconcile_idle_helper()
         if self.reuse_prepared:
             self.verify_prepared()
         self.prepare_gpu()

@@ -26,6 +26,7 @@ test:
 	bash scripts/fetch-provider.sh --check
 	$(PYTHON) scripts/test_provider_contract.py
 	$(PYTHON) scripts/test_node_install.py
+	$(PYTHON) scripts/test_idle_helper_upgrade.py
 	$(PYTHON) scripts/test_node_installer_pin.py
 	$(PYTHON) scripts/test_node_gpu.py
 	$(PYTHON) scripts/test_installer_progress.py

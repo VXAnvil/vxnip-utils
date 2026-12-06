@@ -139,6 +139,13 @@ checksum-verified public runtime files. If free space is below 20 GiB, obsolete
 checksum verification. Current runtime files, retirement receipts, credentials,
 GPU software and model files are retained; released public images are downloadable.
 
+A clean reinstall can archive the exact published legacy kubeadm helper from
+Provider `3add6cdd` before installing the address-capable helper. This requires
+no allocation, Agent configuration, prepared runtime unit or active node services.
+An interrupted preparation resumes only for that exact recorded file collision;
+unknown/custom helpers and other partial mutations remain blocked. The original
+helper, local credential, installation journal and model files are preserved.
+
 ## Verification scope
 
 Offline checks cover mixed routing/MTU and source selection, authenticated
