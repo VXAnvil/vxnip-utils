@@ -154,6 +154,17 @@ class ManagerTests(unittest.TestCase):
         value.state['addressRecoveries']['worker-1']['phase']='complete'
         self.assertTrue(value.status()['ready'])
 
+    def test_only_a_generated_manager_wrapper_with_proven_local_retirement_is_reusable(self):
+        old=self.root/'vxnip-old'
+        wrapper='#!/bin/sh\nexec /usr/bin/python3 /opt/vxnip-manager/installers/'+('a'*64)+'/scripts/manager-install.py --state '+str(old)+' "$@"\n'
+        with patch.object(manager,'BASE',self.root),patch.object(manager,'completed_archive',return_value=self.root/'archive'):
+            self.assertTrue(manager.retired_manager_entrypoint(wrapper))
+            old.mkdir();self.assertFalse(manager.retired_manager_entrypoint(wrapper));old.rmdir()
+            self.assertFalse(manager.retired_manager_entrypoint(wrapper+'echo custom\n'))
+            self.assertFalse(manager.retired_manager_entrypoint(wrapper.replace('/opt/vxnip-manager/installers/','/home/operator/')))
+        with patch.object(manager,'BASE',self.root),patch.object(manager,'completed_archive',return_value=None):
+            self.assertFalse(manager.retired_manager_entrypoint(wrapper))
+
     def test_manager_accepts_newer_ubuntu_without_an_upper_version_limit(self):
         for version in [(24, 4), (24, 10), (26, 4), (30, 4)]:
             with self.subTest(version=version), patch.object(manager.os, 'geteuid', return_value=0), \

@@ -212,6 +212,20 @@ def completed_archive(path):
     return None
 
 
+def retired_manager_entrypoint(previous):
+    """A generated entry point may be replaced after its exact local teardown."""
+    lines=previous.splitlines()
+    if len(lines)!=2 or lines[0]!='#!/bin/sh' or not lines[1].startswith('exec '): return False
+    try:args=shlex.split(lines[1][5:])
+    except ValueError:return False
+    if len(args)!=5 or args[0]!='/usr/bin/python3' or args[2]!='--state' or args[4]!='$@' or \
+            not re.fullmatch(r'/opt/vxnip-manager/installers/[a-f0-9]{64}/scripts/manager-install.py',args[1]):
+        return False
+    original=Path(args[3])
+    if original.parent!=BASE or original.is_symlink() or original.exists(): return False
+    return completed_archive(original) is not None
+
+
 def choose_networks(routes):
     existing = [ipaddress.IPv4Network(r['dst']) for r in routes if r.get('dst') not in (None, 'default') and ':' not in r['dst']]
     chosen = []
@@ -754,7 +768,10 @@ test -z "$(ss -H -ltn 'sport = :22')"
         if Path(program).exists():
             previous = Path(program).read_text()
             if '/scripts/manager-install.py' not in previous or ('--state ' + shlex.quote(str(self.path))) not in previous:
-                raise ValueError('Another manager command exists; its configuration was not overwritten.')
+                if not retired_manager_entrypoint(previous):
+                    raise ValueError('Another manager command exists; its configuration was not overwritten.')
+                directory=self.path/'retired-entrypoints';node.secure_directory(directory)
+                node.archive_private(Path(program),directory/'vxnip-manager')
         node.atomic(Path(program), wrapper.encode(), 0o755)
         for name, kubeconfig in [('vxnip-kubectl', self.path / 'workload.kubeconfig'),
                                  ('vxnip-mgmt-kubectl', self.site / 'management.kubeconfig')]:
